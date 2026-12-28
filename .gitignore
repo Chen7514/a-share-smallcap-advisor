@@ -1,0 +1,33 @@
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Runtime caches, data, and exports
+cache/*
+!cache/.gitkeep
+repos/a-share-skill/a-share-data/cache/
+data/*
+!data/.gitkeep
+exports/*
+!exports/.gitkeep
+
+# Personal observation journal & backups
+journal/observation_log.json
+journal/*.bak_*
+
+# Auto-generated local config / personalized instruction files
+SKILL_通用AI指令.md
+a-share-smallcap-advisor-skill.zip
+mcp_config_本地MCP配置.json
+mcp_config.local.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

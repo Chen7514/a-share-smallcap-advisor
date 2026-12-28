@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" role="img" aria-label="a-share-smallcap-advisor Diagnose 000001 Preview">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#161b22"/>
+      <stop offset="100%" stop-color="#1f2937"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="900" height="420" rx="14" fill="url(#bg2)" stroke="#30363d" stroke-width="1.5"/>
+  <rect x="0" y="0" width="900" height="42" rx="14" fill="url(#bar2)"/>
+  <rect x="0" y="28" width="900" height="14" fill="url(#bar2)"/>
+  <line x1="0" y1="42" x2="900" y2="42" stroke="#30363d" stroke-width="1"/>
+
+  <circle cx="24" cy="21" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="21" r="6" fill="#ffbd2e"/>
+  <circle cx="64" cy="21" r="6" fill="#27c93f"/>
+  <text x="450" y="26" text-anchor="middle" fill="#c9d1d9" font-family="Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="13" font-weight="600">assistant_cli.py diagnose 000001 — 近 4 期财报体检与排雷快照</text>
+
+  <!-- Left panel: real diagnose JSON snippet -->
+  <rect x="20" y="60" width="465" height="340" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
+  <text x="36" y="88" fill="#58a6ff" font-family="Consolas, monospace" font-size="13" font-weight="700">$ python scripts/assistant_cli.py diagnose 000001</text>
+  <text x="36" y="114" fill="#8b949e" font-family="Consolas, monospace" font-size="12">{</text>
+  <text x="50" y="136" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"code"</text><text x="98" y="136" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: </text><text x="112" y="136" fill="#a5d6ff" font-family="Consolas, monospace" font-size="12">"000001",</text>
+  <text x="202" y="136" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"name"</text><text x="250" y="136" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: </text><text x="264" y="136" fill="#a5d6ff" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">"平安银行",</text>
+  <text x="50" y="158" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"quote"</text><text x="106" y="158" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: { </text>
+  <text x="132" y="158" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">最新价 </text><text x="180" y="158" fill="#ffa657" font-family="Consolas, monospace" font-size="12">12.08</text>
+  <text x="228" y="158" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">涨跌幅 </text><text x="276" y="158" fill="#ff7b72" font-family="Consolas, monospace" font-size="12">+0.17%</text>
+  <text x="332" y="158" fill="#8b949e" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">(新浪/腾讯) }</text>
+
+  <text x="50" y="186" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"financials_recent_4q"</text><text x="214" y="186" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: [</text>
+  <text x="64" y="210" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-09-30", "营收同比": </text><text x="314" y="210" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">2.42%</text><text x="358" y="210" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">,</text>
+  <text x="74" y="230" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">"归母净利同比": </text><text x="178" y="230" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">2.21%</text><text x="222" y="230" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">, "扣非净利": </text><text x="310" y="230" fill="#ffa657" font-family="Consolas, monospace" font-size="11.5">391.24亿</text><text x="372" y="230" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">, "ROE": 8.07 },</text>
+  <text x="64" y="254" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-06-30", "营收同比": </text><text x="314" y="254" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">1.78%</text><text x="358" y="254" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">,</text>
+  <text x="74" y="274" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">"归母净利同比": </text><text x="178" y="274" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">3.32%</text><text x="222" y="274" fill="#8b949e" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">, ... },</text>
+  <text x="50" y="298" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">],</text>
+
+  <text x="50" y="324" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"upcoming_unlocks_90d"</text><text x="214" y="324" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 未来90天解禁扫描</text>
+  <text x="50" y="346" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"recent_holder_changes_90d"</text><text x="250" y="346" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近90天股东增减持</text>
+  <text x="50" y="368" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"technical_last_10d"</text><text x="200" y="368" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近10日均线 / MACD / RSI</text>
+  <text x="36" y="390" fill="#8b949e" font-family="Consolas, monospace" font-size="12">}</text>
+
+  <!-- Right panel: 4-block beginner output -->
+  <rect x="505" y="60" width="375" height="340" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
+  <text x="525" y="88" fill="#7ee787" font-family="'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">AI 结构化 4 块输出（给新手看得懂）</text>
+
+  <rect x="525" y="106" width="335" height="58" rx="8" fill="#161b22" stroke="#238636" stroke-width="0.9"/>
+  <text x="539" y="128" fill="#7ee787" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">1. 一句话结论</text>
+  <text x="539" y="149" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">结合大盘红黄绿灯 · 建议手数 · 金额 · -7% 止损价</text>
+
+  <rect x="525" y="176" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
+  <text x="539" y="198" fill="#79c0ff" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">2. 财报与排雷体检</text>
+  <text x="539" y="219" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">扣非/净利同比红灯 · 90天解禁 · 减持 · 质押核查</text>
+
+  <rect x="525" y="246" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
+  <text x="539" y="268" fill="#d2a8ff" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">3. 技术面与位置</text>
+  <text x="539" y="289" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">均线结构 · 偏离 MA20 ≤ 8% 防追高 · 支撑/压力</text>
+
+  <rect x="525" y="316" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
+  <text x="539" y="338" fill="#ffa657" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">4. 逻辑与催化</text>
+  <text x="539" y="359" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">联网补全行业景气与舆情 · 附客观免责声明</text>
+</svg>

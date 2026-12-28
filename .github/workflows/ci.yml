@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  smoke-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile Python scripts
+        run: |
+          python -m py_compile \
+            scripts/assistant_cli.py \
+            scripts/mcp_server.py \
+            scripts/prompt_exporter.py \
+            experiments/blind_backtest_1m.py \
+            experiments/walkforward_1y.py
+
+      - name: Check setup.sh syntax
+        run: bash -n setup.sh
+
+      - name: Validate example journal JSON
+        run: python -c "import json; assert json.load(open('journal/observation_log.example.json', encoding='utf-8')) == []"
+
+      - name: Smoke test MCP stdio server handshake
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys
+          reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+          ]
+          payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
+          proc = subprocess.run(
+              [sys.executable, "scripts/mcp_server.py"],
+              input=payload,
+              text=True,
+              capture_output=True,
+              check=True,
+          )
+          lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+          assert len(lines) == 2, f"Expected 2 responses, got {len(lines)}: {lines}"
+          tools = json.loads(lines[1])["result"]["tools"]
+          assert len(tools) == 6, f"Expected 6 tools, got {len(tools)}"
+          print("MCP CI handshake OK:", [t["name"] for t in tools])
+          PY

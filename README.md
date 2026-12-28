@@ -1,0 +1,159 @@
+# a-share-smallcap-advisor
+
+**面向小资金与新手观察期的 A 股稳健分析工具 & 通用 AI Skill（v3.4）**
+
+*Free A-share market-regime filter, anti-chasing screener, 4-quarter fundamental risk audit, and paper-trading journal — works with **any AI** (Kimi, DeepSeek, Doubao, Qwen, Cherry Studio, Cursor, Trae, Claude, ChatGPT, Gemini).*
+
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/MCP-Stdio%20Zero--Dep-6366F1?style=flat-square" alt="MCP Zero-Dep" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-22C55E?style=flat-square" alt="Cross-Platform" />
+  <img src="https://img.shields.io/badge/License-MIT-0EA5E9?style=flat-square" alt="MIT License" />
+</p>
+
+> [!WARNING]
+> **免责声明**：本项目基于公开免费行情/财报数据接口与规则化风控逻辑构建，**仅供量化学习、编程研究与模拟盘观察验证，不构成任何真实投资建议或荐股服务**。股市有风险，决策需谨慎。
+
+---
+
+## 运行效果预览
+
+![Market Regime and Zero-Dep MCP Tools Preview](./assets/demo-market-mcp.svg)
+
+![Diagnose 4Q Financial Audit Preview](./assets/demo-diagnose.svg)
+
+---
+
+## 为什么做这个项目？
+
+用 AI 分析 A 股通常有两个痛点：
+1. **大模型容易编造股价和财报** —— 本项目先由本地 Python 脚本抓取真实行情、近 4 期财报、解禁与增减持数据，再交给 AI 解读与联网核查。
+2. **很多 Skill 只绑定单一平台** —— 本项目采用**AI 无关架构**，同时提供 **通用剪贴板模式 + 零依赖标准 MCP + 通用 Skill/AGENTS.md + 可选云端桥接**，无论你用什么 AI 都能直接上手。
+
+---
+
+## 架构一览
+
+```mermaid
+flowchart LR
+    U["用户"] --> M1["方案1: 通用剪贴板模式<br/>prompt_exporter.py"]
+    U --> M2["方案2: 标准本地 MCP<br/>mcp_server.py (零依赖)"]
+    U --> M3["方案3: Agent Skill / AGENTS.md<br/>SKILL.md"]
+    M1 --> CLI["scripts/assistant_cli.py<br/>(v3.4 风控与排雷引擎)"]
+    M2 --> CLI
+    M3 --> CLI
+    CLI --> UP["repos/a-share-skill<br/>(MIT 免费数据与趋势策略)"]
+    CLI --> J["journal/observation_log.json<br/>(本地模拟观察账本)"]
+    M1 -. "Ctrl+V" .-> AI1["Kimi / DeepSeek / 豆包 / 通义千问"]
+    M2 -. "stdio JSON-RPC" .-> AI2["Cherry Studio / Cursor / Trae / Claude"]
+    M3 -. "Skill" .-> AI3["Kimi Code / Claude Code / Codex / Gemini"]
+```
+
+---
+
+## 你平时用什么 AI？直接选对应方案
+
+| 你常用的 AI / 客户端 | 推荐方案 | 上手难度 |
+| :--- | :--- | :--- |
+| **Kimi 网页版/App、DeepSeek、豆包、通义千问、元宝、ChatGPT、Gemini** | **方案 1：通用剪贴板模式**（本地抓数据 → 自动复制提示词 → 切到 AI 按 `Ctrl+V`/`Cmd+V`） | ⭐ 零配置 |
+| **Cherry Studio（接任意 API）、Cursor、Trae、Windsurf、Claude Desktop、Cline、Kimi Code** | **方案 2：标准本地 MCP 直连**（导入自动生成的 MCP JSON，AI 自动调 6 个本地工具） | ⭐⭐ 一次导入 |
+| **Kimi Code、Claude Code、Codex、OpenCode、Antigravity、Gemini CLI** | **方案 3：通用 Skill / AGENTS.md**（直接打开仓库目录，或导入生成的 `SKILL_通用AI指令.md`） | ⭐⭐ 开箱即用 |
+| **Gemini 网页版 / Claude.ai / ChatGPT / Open WebUI**（可选远程直连） | **方案 4：云端远程连接桥**（使用 `npx -y gemini-local-master-hub`，需 Node.js 18+） | ⭐⭐⭐ 进阶可选 |
+
+---
+
+## 快速开始
+
+### Windows
+1. 确保已安装 **Python 3.10+**（安装时勾选 `Add python.exe to PATH`）。
+2. 双击 **`一键安装环境.bat`**（自动创建 `.venv`、优先清华源装依赖、初始化空白账本、生成带真实路径的 `SKILL_通用AI指令.md` / `a-share-smallcap-advisor-skill.zip` / `mcp_config_本地MCP配置.json` 并运行自检）。
+3. 双击 **`启动股票分析助手(通用模式).bat`** 即可开始！
+
+### macOS / Linux
+```bash
+chmod +x setup.sh
+./setup.sh
+./.venv/bin/python scripts/prompt_exporter.py --interactive
+```
+
+---
+
+## 核心风控规则（v3.4）
+
+| 模块 | 默认规则 |
+| :--- | :--- |
+| **沪深 300 三档红黄绿灯** | 绿灯（`>= MA20`）正常最多 **3 仓**；黄灯（`< MA20` 但守住 `MA60` 且 `MA20` 未下行）防守最多 **1 仓**；红灯（跌破 `MA20` 且跌破 `MA60` 或 `MA20` 下行）**0 仓休息** |
+| **小资金分仓与分散** | 默认总预算 `15,000` 元、单股最高价 `50` 元、**同行业最多 1 只**，自动换算建议手数 |
+| **防追高铁律与三池分流** | 严格买点池（偏离 `MA20 <= 8%`）、防追高降级池（`> 8%` 等回踩）、临近买点蓄势池（距 `MA20` `0%~4.5%`、RSI `40~65`）；次日高开 `> 3%` 一律不追 |
+| **近 4 期财报与事件排雷** | 营收/归母净利同比、扣非净利、ROE、资产负债率 + 自动财务红灯 + 未来 90 天解禁 + 近 90 天股东增减持 |
+| **模拟账本与离场优先级** | 默认 `-7%` 硬止损 > 移动止盈（浮盈 `>= 15%` 后回撤 `>= 8%`）> 策略离场信号；止损后 **5 个交易日冷静期**；扣费模拟（万 2.5 最低 5 元 + 过户费 + 印花税） |
+
+---
+
+## 示例输出
+
+```bash
+# 查看今日大盘红黄绿灯与指数快照
+./.venv/bin/python scripts/assistant_cli.py market
+
+# 复盘本地模拟观察账本
+./.venv/bin/python scripts/assistant_cli.py log-review
+```
+
+```json
+{
+  "timestamp": "2026-12-24 20:19:35",
+  "market_regime": {
+    "index": "沪深300(sh000300)",
+    "light_level": "red",
+    "light": "红灯(跌破20日线且跌破60日线，空仓休息只看不动)",
+    "recommended_max_slots": 0
+  }
+}
+```
+
+---
+
+## 项目结构
+
+```text
+.
+├── scripts/
+│   ├── assistant_cli.py        # 统一 CLI 入口（market/scan/diagnose/log-*）
+│   ├── mcp_server.py           # 零依赖标准 MCP stdio 服务（暴露 6 个工具）
+│   └── prompt_exporter.py      # 跨平台剪贴板提示词导出器（Win/macOS/Linux）
+├── experiments/
+│   ├── blind_backtest_1m.py    # 短期盲测脚本
+│   └── walkforward_1y.py       # 近一年滚动回测对比脚本（支持 --start-date）
+├── repos/a-share-skill/        # 上游 MIT 开源数据与趋势策略库（保留原 LICENSE）
+├── journal/                    # 观察账本目录（仅追踪空模板 observation_log.example.json）
+├── assets/                     # README 展示预览图
+├── SKILL.md                    # 平台无关通用 Skill 模板
+├── AGENTS.md                   # 编程 Agent 自动发现说明
+├── setup.ps1 / setup.sh        # Windows / macOS·Linux 一键安装与自检脚本
+└── .github/workflows/ci.yml    # 零网络 CI（语法 + bash -n + MCP 握手自检）
+```
+
+运行滚动回测（需联网拉取历史行情）：
+```bash
+python experiments/walkforward_1y.py --start-date 2025-12-01 --top-n 150
+```
+
+---
+
+## 常见问题（FAQ）
+
+- **免费数据源偶尔报错或返回空值怎么办？**
+  底层依赖 AkShare / 东方财富 / 巨潮资讯等公开免费接口，盘中高峰期或网络波动可能触发限流或字段为空；建议稍后重试，或配合 AI 的联网搜索功能补全公告与舆情。
+- **免五账户怎么调整手续费？**
+  打开 `scripts/assistant_cli.py`，修改 `FEE_CONFIG["commission_min_cny"] = 0.0`。
+- **隐私数据会上传到 GitHub 吗？**
+  不会。`.gitignore` 已默认忽略 `journal/observation_log.json`、`cache/`、`exports/`、`.venv/` 以及所有包含本机绝对路径的自动生成配置。
+
+---
+
+## 致谢与开源协议
+
+- 本项目核心封装代码采用 **MIT License**（见 [LICENSE](./LICENSE)）。
+- 底层免费行情数据与基准趋势策略脚本源自 [shouldnotappearcalm/a-share-skill](https://github.com/shouldnotappearcalm/a-share-skill)（**MIT License**，完整协议见 [repos/a-share-skill/LICENSE](./repos/a-share-skill/LICENSE) 及 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）。
+- 可选云端远程连接桥参考 [441777523/gemini-local-master-hub](https://github.com/441777523/gemini-local-master-hub)。
