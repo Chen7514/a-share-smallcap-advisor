@@ -4,7 +4,7 @@ $env:PYTHONUTF8 = "1"
 
 $InstallDir = $PSScriptRoot
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host " A股小资金分析助手 (v3.4 · 通用 AI 版) 一键安装" -ForegroundColor Cyan
+Write-Host " A股小资金分析助手 (v3.5 · 通用 AI 个性化版) 一键安装" -ForegroundColor Cyan
 Write-Host " 安装目录: $InstallDir" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host ""
@@ -43,6 +43,8 @@ if (-not $pyCmd) {
 }
 
 # 2. Initialize journal file if absent
+$configDir = Join-Path $InstallDir "config"
+if (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
 $journalFile = Join-Path $InstallDir "journal\observation_log.json"
 if (-not (Test-Path $journalFile)) {
     New-Item -ItemType Directory -Path (Split-Path $journalFile -Parent) -Force | Out-Null
@@ -119,7 +121,7 @@ if ($LASTEXITCODE -ne 0) { throw "CLI log-review 自检失败。" }
 
 $mcpTest = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' + "`n"
 $mcpOut = $mcpTest | & $venvPy $mcpServerPath
-if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch "ashare_market")) {
+if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch "ashare_profile_get")) {
     throw "MCP 服务自检失败。"
 }
 

@@ -202,8 +202,19 @@ def do_scan(
     return 0
 
 
+def _clean_code(code: str) -> str:
+    s = code.strip().lower()
+    for prefix in ("sh", "sz", "bj"):
+        if s.startswith(prefix) and len(s) > 6:
+            s = s[len(prefix):]
+    for suffix in (".sh", ".sz", ".bj"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+    return s.strip().zfill(6)
+
+
 def do_diagnose(code: str, no_clipboard: bool = False) -> int:
-    code = code.strip().zfill(6)
+    code = _clean_code(code)
     print(f"正在抓取 {code} 的近4期财报、技术指标、解禁与增减持数据...")
     ok, data = run_cli(["diagnose", code])
     if not ok:
@@ -224,11 +235,20 @@ def do_log_review(no_clipboard: bool = False) -> int:
 
 
 def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) -> float:
-    cleaned = raw.strip().replace(",", "").rstrip("元万%").strip()
+    cleaned = raw.strip().replace(",", "").replace(" ", "")
+    if not cleaned:
+        return default
+    multiplier = 1.0
+    for unit in ("万元", "万", "w", "W"):
+        if cleaned.endswith(unit):
+            multiplier = 10000.0
+            cleaned = cleaned[: -len(unit)]
+            break
+    cleaned = cleaned.rstrip("元%").strip()
     if not cleaned:
         return default
     try:
-        val = float(cleaned)
+        val = float(cleaned) * multiplier
         if val < min_val:
             raise ValueError
         return val

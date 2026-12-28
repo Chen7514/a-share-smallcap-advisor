@@ -18,7 +18,7 @@
   <circle cx="24" cy="21" r="6" fill="#ff5f56"/>
   <circle cx="44" cy="21" r="6" fill="#ffbd2e"/>
   <circle cx="64" cy="21" r="6" fill="#27c93f"/>
-  <text x="450" y="26" text-anchor="middle" fill="#c9d1d9" font-family="Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="13" font-weight="600">a-share-smallcap-advisor v3.4 — Universal AI + Zero-Dep MCP</text>
+  <text x="450" y="26" text-anchor="middle" fill="#c9d1d9" font-family="Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="13" font-weight="600">a-share-smallcap-advisor v3.5 — Personalized Strategy + Zero-Dep MCP</text>
 
   <!-- Left panel: real market command output -->
   <rect x="20" y="60" width="445" height="350" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
@@ -42,7 +42,7 @@
 
   <!-- Right panel: MCP tools & multi-AI support -->
   <rect x="485" y="60" width="395" height="350" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
-  <text x="505" y="88" fill="#7ee787" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="13" font-weight="700">⚡ 零依赖标准 MCP Server (6 Tools)</text>
+  <text x="505" y="88" fill="#7ee787" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="13" font-weight="700">⚡ 零依赖标准 MCP Server (8 Tools)</text>
 
   <rect x="505" y="106" width="355" height="30" rx="6" fill="#161b22"/>
   <text x="518" y="126" fill="#d2a8ff" font-family="Consolas, monospace" font-size="12">ashare_market</text>

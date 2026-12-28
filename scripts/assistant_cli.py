@@ -150,6 +150,17 @@ def _parse_csv_list(raw: str | None) -> list[str]:
     return [x for x in parts if x]
 
 
+def _clean_code(code: str | None) -> str:
+    s = str(code or "").strip().lower()
+    for prefix in ("sh", "sz", "bj"):
+        if s.startswith(prefix) and len(s) > 6:
+            s = s[len(prefix):]
+    for suffix in (".sh", ".sz", ".bj"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+    return s.strip().zfill(6)
+
+
 def load_profile() -> dict:
     configured = False
     raw: dict = {}
@@ -387,8 +398,18 @@ def cmd_profile_set(args):
     style_key = args.style if args.style is not None else current["style"]
     preset = STYLE_PRESETS[style_key]
     budget = float(args.budget) if args.budget is not None else float(current["budget_cny"])
-    slots = int(args.slots) if args.slots is not None else suggest_slots(budget)
-    max_price = float(args.max_price) if args.max_price is not None else suggest_max_price(budget, slots)
+    if args.slots is not None:
+        slots = int(args.slots)
+    elif current["configured"] and args.budget is None:
+        slots = int(current["slots"])
+    else:
+        slots = suggest_slots(budget)
+    if args.max_price is not None:
+        max_price = float(args.max_price)
+    elif current["configured"] and args.budget is None and args.slots is None:
+        max_price = float(current["max_price_cny"])
+    else:
+        max_price = suggest_max_price(budget, slots)
     style_changed = args.style is not None and args.style != current["style"]
 
     fee_cfg = dict(current["fee_config"])
@@ -452,7 +473,7 @@ def cmd_market(_args):
 
 
 def cmd_diagnose(args):
-    code = str(args.code).strip().zfill(6)
+    code = _clean_code(args.code)
     today = datetime.now().strftime("%Y-%m-%d")
     end_90d = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
     start_90d = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
@@ -563,7 +584,8 @@ def cmd_scan(args):
             last = en.iloc[-1]
             prev = en.iloc[-2] if len(en) >= 2 else None
             close = float(last["close"])
-            if close <= 0 or close > max_price or close * 100 > budget * 0.5:
+            max_lot_cost = budget if slots == 1 else max(per_slot_budget * 1.25, budget * 0.5)
+            if close <= 0 or close > max_price or close * 100 > max_lot_cost:
                 return None
 
             ma5 = float(df["close"].tail(5).mean())
@@ -748,17 +770,23 @@ def _trading_days_between(start_date_str: str, end_date: datetime | None = None)
         return 999
 
 
-def check_stop_loss_cooldown(records: list, code: str, cooldown_trading_days: int = 5) -> dict | None:
+def check_stop_loss_cooldown(
+    records: list,
+    code: str,
+    cooldown_trading_days: int = 5,
+    stop_loss_pct: float = 7.0,
+) -> dict | None:
     """Flag if a stock was closed at a stop-loss within the last N trading days."""
-    code = str(code).strip().zfill(6)
+    code = _clean_code(code)
+    loss_threshold = -(abs(stop_loss_pct) * 0.85)
     for r in reversed(records):
-        if str(r.get("code", "")).zfill(6) != code:
+        if _clean_code(r.get("code", "")) != code:
             continue
         if r.get("status") != "closed" or not r.get("exit_date"):
             continue
         exit_note = str(r.get("exit_note", ""))
         ret_pct = r.get("realized_return_pct")
-        is_stop_loss = ("止损" in exit_note) or (ret_pct is not None and ret_pct <= -6.0)
+        is_stop_loss = ("止损" in exit_note) or (ret_pct is not None and ret_pct <= loss_threshold)
         if is_stop_loss:
             elapsed = _trading_days_between(r["exit_date"])
             if elapsed <= cooldown_trading_days:
@@ -769,7 +797,7 @@ def check_stop_loss_cooldown(records: list, code: str, cooldown_trading_days: in
                     "realized_return_pct": ret_pct,
                     "elapsed_trading_days": elapsed,
                     "remaining_cooldown_days": max(0, cooldown_trading_days - elapsed),
-                    "warning": f"该股于 {r['exit_date']} 止损离场（距今 {elapsed} 个交易日），处于5个交易日冷静期内，暂勿急于二次介入。",
+                    "warning": f"该股于 {r['exit_date']} 止损离场（距今 {elapsed} 个交易日），处于{cooldown_trading_days}个交易日冷静期内，暂勿急于二次介入。",
                 }
     return None
 
@@ -777,10 +805,15 @@ def check_stop_loss_cooldown(records: list, code: str, cooldown_trading_days: in
 def cmd_log_add(args):
     prof = load_profile()
     records = load_journal()
-    code = str(args.code).strip().zfill(6)
+    code = _clean_code(args.code)
     cooldown_days = int(prof.get("cooldown_trading_days", 5))
     stop_loss_pct = float(prof.get("stop_loss_pct", 7.0))
-    cooldown = check_stop_loss_cooldown(records, code, cooldown_trading_days=cooldown_days)
+    cooldown = check_stop_loss_cooldown(
+        records,
+        code,
+        cooldown_trading_days=cooldown_days,
+        stop_loss_pct=stop_loss_pct,
+    )
     price = args.price
     if price is None:
         q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
@@ -818,7 +851,7 @@ def cmd_log_close(args):
     records = load_journal()
     target = None
     for r in records:
-        if r.get("id") == args.id or (args.code and r.get("code") == str(args.code).zfill(6) and r.get("status") == "watching"):
+        if r.get("id") == args.id or (args.code and _clean_code(r.get("code")) == _clean_code(args.code) and r.get("status") == "watching"):
             target = r
             break
     if not target:

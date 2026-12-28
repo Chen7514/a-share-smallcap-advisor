@@ -5,7 +5,7 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONUTF8=1
 
 echo "=================================================="
-echo " A-Share Smallcap Advisor (v3.4) Setup"
+echo " A-Share Smallcap Advisor (v3.5) Setup"
 echo " Install Dir: $INSTALL_DIR"
 echo "=================================================="
 
@@ -21,7 +21,7 @@ if sys.version_info < (3, 10):
 print(f"[OK] Detected Python {sys.version.split()[0]}")
 PY
 
-mkdir -p "$INSTALL_DIR/journal" "$INSTALL_DIR/cache" "$INSTALL_DIR/data" "$INSTALL_DIR/exports"
+mkdir -p "$INSTALL_DIR/config" "$INSTALL_DIR/journal" "$INSTALL_DIR/cache" "$INSTALL_DIR/data" "$INSTALL_DIR/exports"
 if [ ! -f "$INSTALL_DIR/journal/observation_log.json" ]; then
   printf '[]' > "$INSTALL_DIR/journal/observation_log.json"
 fi
@@ -77,7 +77,7 @@ echo "[4/4] Running CLI & MCP smoke checks ..."
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" --help >/dev/null
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" log-review >/dev/null
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' \
-  | "$VENV_PY" "$INSTALL_DIR/scripts/mcp_server.py" | grep -q "ashare_market"
+  | "$VENV_PY" "$INSTALL_DIR/scripts/mcp_server.py" | grep -q "ashare_profile_get"
 
 echo ""
 echo "[DONE] Setup and smoke checks passed!"
