@@ -12,6 +12,7 @@
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml"><img src="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest"><img src="https://img.shields.io/github/v/release/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=2563EB" alt="Latest Release" /></a>
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-chen7514-a-share-smallcap-advisor-52fcb507"><img src="https://mcp-index.tensorblock.co/v1/servers/github-chen7514-a-share-smallcap-advisor-52fcb507/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p><strong>中文</strong> · <a href="./README_EN.md">English</a></p>
