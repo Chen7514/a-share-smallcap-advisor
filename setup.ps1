@@ -112,7 +112,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 6. Smoke tests
-Write-Host "[4/4] 正在运行 CLI 与 MCP 自检 ..." -ForegroundColor Cyan
+Write-Host "[4/4] 正在运行依赖、CLI 与 MCP 自检 ..." -ForegroundColor Cyan
+& $venvPy -c "import MyTT, akshare, pandas, numpy" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "核心依赖（含 MyTT）导入自检失败。" }
 $cliPath = Join-Path $InstallDir "scripts\assistant_cli.py"
 & $venvPy $cliPath --help | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "CLI --help 自检失败。" }
@@ -120,7 +122,7 @@ if ($LASTEXITCODE -ne 0) { throw "CLI --help 自检失败。" }
 if ($LASTEXITCODE -ne 0) { throw "CLI log-review 自检失败。" }
 
 $mcpTest = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' + "`n"
-$mcpOut = $mcpTest | & $venvPy $mcpServerPath
+$mcpOut = ($mcpTest | & $venvPy $mcpServerPath) -join "`n"
 if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch "ashare_profile_get")) {
     throw "MCP 服务自检失败。"
 }

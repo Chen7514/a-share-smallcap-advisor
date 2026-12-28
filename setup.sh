@@ -73,7 +73,8 @@ mcp_cfg = {
 )
 PY
 
-echo "[4/4] Running CLI & MCP smoke checks ..."
+echo "[4/4] Running dependency, CLI & MCP smoke checks ..."
+"$VENV_PY" -c "import MyTT, akshare, pandas, numpy"
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" --help >/dev/null
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" log-review >/dev/null
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' \

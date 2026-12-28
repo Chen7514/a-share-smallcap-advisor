@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -150,15 +151,46 @@ def _parse_csv_list(raw: str | None) -> list[str]:
     return [x for x in parts if x]
 
 
+def _fail(message: str, code: int = 2) -> None:
+    print(json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2))
+    sys.exit(code)
+
+
+def _validate_range(val, label: str, *, min_val=None, max_val=None, min_inclusive: bool = True, max_inclusive: bool = True) -> None:
+    if val is None:
+        return
+    if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+        _fail(f"参数 {label} 必须是有效数值（收到：{val}）")
+    if min_val is not None:
+        if (min_inclusive and val < min_val) or (not min_inclusive and val <= min_val):
+            op = ">=" if min_inclusive else ">"
+            _fail(f"参数 {label} 必须 {op} {min_val}（收到：{val}）")
+    if max_val is not None:
+        if (max_inclusive and val > max_val) or (not max_inclusive and val >= max_val):
+            op = "<=" if max_inclusive else "<"
+            _fail(f"参数 {label} 必须 {op} {max_val}（收到：{val}）")
+
+
 def _clean_code(code: str | None) -> str:
     s = str(code or "").strip().lower()
     for prefix in ("sh", "sz", "bj"):
         if s.startswith(prefix) and len(s) > 6:
             s = s[len(prefix):]
-    for suffix in (".sh", ".sz", ".bj"):
+    for suffix in (".sh", ".sz", ".bj", ".xshg", ".xshe"):
         if s.endswith(suffix):
             s = s[: -len(suffix)]
     return s.strip().zfill(6)
+
+
+def _validate_code(code: str | None) -> str:
+    raw = str(code or "").strip().upper()
+    if not raw:
+        _fail("股票代码不能为空，请输入6位A股代码（如 000001 或 sh600519）")
+    cleaned = re.sub(r"^(SH|SZ|BJ)\.?", "", raw)
+    cleaned = re.sub(r"\.(XSHG|XSHE|SH|SZ|BJ)$", "", cleaned)
+    if not re.fullmatch(r"\d{6}", cleaned):
+        _fail(f"无效的股票代码：{code}。请输入6位数字A股代码，或带 SH/SZ/BJ、.SH/.SZ/.BJ 前后缀。")
+    return cleaned
 
 
 def load_profile() -> dict:
@@ -272,16 +304,47 @@ def run_py(script_path: Path, args: list[str], cwd: Path, timeout: int = 120) ->
         return {"ok": False, "error": str(e)}
 
 
-def fetch_names(codes: list[str]) -> dict[str, dict]:
+def _summarize_sector_error(raw_err: str) -> str:
+    text = str(raw_err or "").strip()
+    if not text:
+        return "行业接口请求失败"
+    extracted = None
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                if obj.get("error"):
+                    extracted = str(obj["error"])
+                elif isinstance(obj.get("data"), list):
+                    for row in obj["data"]:
+                        if isinstance(row, dict) and row.get("error"):
+                            extracted = str(row["error"])
+                            break
+        except Exception:
+            pass
+    summary = re.sub(r"\s+", " ", extracted or text).strip()
+    return summary[:120] + ("..." if len(summary) > 120 else "")
+
+
+def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
+    meta = {"sector_ok": True, "sector_error": None}
     if not codes:
-        return {}
+        return {}, meta
     res = run_py(DATA_DIR / "scripts" / "fetch_sector_info.py", codes + ["--no-concepts", "--json"], DATA_DIR, 45)
     out = {}
     if res.get("ok") and isinstance(res.get("data"), dict):
-        for row in res["data"].get("data", []):
-            c = str(row.get("code", "")).zfill(6)
-            if row.get("name") or row.get("industry"):
-                out[c] = {"name": row.get("name") or "", "industry": row.get("industry") or ""}
+        rows = res["data"].get("data", [])
+        if rows:
+            for row in rows:
+                c = str(row.get("code", "")).zfill(6)
+                if row.get("name") or row.get("industry"):
+                    out[c] = {"name": row.get("name") or "", "industry": row.get("industry") or ""}
+        else:
+            meta["sector_ok"] = False
+            meta["sector_error"] = "行业接口返回空数据"
+    else:
+        meta["sector_ok"] = False
+        meta["sector_error"] = _summarize_sector_error(res.get("error") or "行业接口请求失败")
 
     missing = [c for c in codes if not out.get(c, {}).get("name")]
     if missing:
@@ -304,6 +367,11 @@ def fetch_names(codes: list[str]) -> dict[str, dict]:
                     out[c]["name"] = code_map[c]
         except Exception:
             pass
+    return out, meta
+
+
+def fetch_names(codes: list[str]) -> dict[str, dict]:
+    out, _ = fetch_names_with_meta(codes)
     return out
 
 
@@ -394,6 +462,20 @@ def cmd_profile_show(_args):
 
 
 def cmd_profile_set(args):
+    # Strict validation BEFORE loading/saving anything
+    _validate_range(args.budget, "budget", min_val=0, max_val=1e10, min_inclusive=False)
+    _validate_range(args.slots, "slots", min_val=1, max_val=20)
+    _validate_range(args.max_price, "max_price", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.stop_loss_pct, "stop_loss_pct", min_val=0, max_val=100, min_inclusive=False, max_inclusive=False)
+    _validate_range(args.trailing_trigger_pct, "trailing_trigger_pct", min_val=0, max_val=500, min_inclusive=False)
+    _validate_range(args.trailing_drawdown_pct, "trailing_drawdown_pct", min_val=0, max_val=100, min_inclusive=False, max_inclusive=False)
+    _validate_range(args.cooldown_days, "cooldown_days", min_val=0, max_val=250)
+    _validate_range(args.max_ma20_dev, "max_ma20_dev", min_val=0, max_val=200, min_inclusive=False)
+    _validate_range(args.max_20d_gain, "max_20d_gain", min_val=0, max_val=500, min_inclusive=False)
+    _validate_range(args.industry_cap, "industry_cap", min_val=1, max_val=20)
+    _validate_range(args.commission_rate, "commission_rate", min_val=0, max_val=0.05)
+    _validate_range(args.commission_min, "commission_min", min_val=0, max_val=1000)
+
     current = load_profile()
     style_key = args.style if args.style is not None else current["style"]
     preset = STYLE_PRESETS[style_key]
@@ -420,7 +502,7 @@ def cmd_profile_set(args):
 
     profile = {
         "budget_cny": budget,
-        "slots": max(1, slots),
+        "slots": slots,
         "style": style_key,
         "style_label": preset["label"],
         "strategy": preset["strategy"],
@@ -455,6 +537,27 @@ def cmd_market(_args):
         DATA_DIR,
         45,
     )
+    warnings = []
+    hot_stale = False
+    hot_dq = "unknown"
+    hot_updated_at = None
+    if hot_sectors.get("ok") and isinstance(hot_sectors.get("data"), dict):
+        hd = hot_sectors["data"]
+        hmeta = hd.get("meta") if isinstance(hd.get("meta"), dict) else {}
+        hot_stale = bool(hmeta.get("stale") or hd.get("stale"))
+        hot_dq = hd.get("data_quality") or hmeta.get("data_quality") or ("stale" if hot_stale else "unknown")
+        hot_updated_at = hmeta.get("updatedAt") or hmeta.get("tradeDate") or hd.get("tradeDate")
+        if hot_stale:
+            warnings.append(f"热门板块数据来自旧快照（stale=true，更新时间/交易日：{hot_updated_at or '未知'}，来源：dang-invest.com），请勿当作实时盘面热点。")
+    else:
+        hot_dq = "unavailable"
+        warnings.append("热门板块接口抓取失败，请稍后重试或结合联网搜索补全。")
+    if not indices.get("ok"):
+        warnings.append("主要指数实时行情抓取失败。")
+    regime = get_market_regime(prof)
+    if regime.get("light_level") == "unknown":
+        warnings.append("沪深300红黄绿灯数据暂时未知。")
+    dq_status = "stale" if hot_stale else ("degraded" if (not hot_sectors.get("ok") or not indices.get("ok") or regime.get("light_level") == "unknown") else "ok")
     res = {
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "profile_configured": prof["configured"],
@@ -465,7 +568,15 @@ def cmd_market(_args):
             "style_label": prof["style_label"],
             "strategy": prof["strategy"],
         },
-        "market_regime": get_market_regime(prof),
+        "data_quality": {
+            "status": dq_status,
+            "hot_sectors_stale": hot_stale,
+            "hot_sectors_data_quality": hot_dq,
+            "hot_sectors_updated_at": hot_updated_at,
+            "hot_sectors_source": "dang-invest.com",
+            "warnings": warnings,
+        },
+        "market_regime": regime,
         "indices": indices,
         "hot_sectors": hot_sectors,
     }
@@ -473,7 +584,8 @@ def cmd_market(_args):
 
 
 def cmd_diagnose(args):
-    code = _clean_code(args.code)
+    code = _validate_code(args.code)
+    _validate_range(args.news_days, "news_days", min_val=1, max_val=366)
     today = datetime.now().strftime("%Y-%m-%d")
     end_90d = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
     start_90d = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
@@ -516,21 +628,61 @@ def cmd_diagnose(args):
         DATA_DIR,
         45,
     )
-    info = fetch_names([code]).get(code, {})
+    news = run_py(
+        DATA_DIR / "scripts" / "fetch_company_news.py",
+        ["--code", code, "--days", str(args.news_days), "--json"],
+        DATA_DIR,
+        45,
+    )
+    if news.get("ok") and isinstance(news.get("data"), dict):
+        nd = news["data"]
+        nstatus = nd.get("status", "unknown")
+        nitems = nd.get("data") if isinstance(nd.get("data"), list) else []
+        nsources = (nd.get("meta") or {}).get("sources") or []
+        failed_sources = [s.get("source") for s in nsources if isinstance(s, dict) and s.get("status") in ("error", "timeout")]
+        news["news_status"] = nstatus
+        news["failed_sources"] = failed_sources
+        if failed_sources and not nitems:
+            news["ok"] = False
+            news["data_quality"] = "source_failed"
+            news["warning"] = f"部分/全部新闻源抓取失败（{', '.join(failed_sources)}），结果为空不代表无公告或无舆情。"
+        elif failed_sources:
+            news["data_quality"] = "partial"
+            news["warning"] = f"部分新闻源抓取失败（{', '.join(failed_sources)}），当前仅展示成功获取的条目。"
+        else:
+            news["data_quality"] = "ok" if nitems else "empty"
+
+    info_map, sector_meta = fetch_names_with_meta([code])
+    info = info_map.get(code, {})
+    quote = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
+
+    dq_warnings = []
+    if not quote.get("ok"):
+        dq_warnings.append("实时行情抓取失败")
+    if not fin_summary.get("ok"):
+        dq_warnings.append("近4期财报数据抓取失败或为空")
+    if not tech.get("ok"):
+        dq_warnings.append(f"技术指标模块失败：{tech.get('error', '未知错误')}")
+    if not news.get("ok"):
+        dq_warnings.append(news.get("warning") or "新闻/公告源抓取失败")
+    elif news.get("data_quality") == "partial":
+        dq_warnings.append(news.get("warning"))
+    if not sector_meta.get("sector_ok") and not info.get("industry"):
+        dq_warnings.append(f"行业信息抓取失败（{sector_meta.get('sector_error') or '未知错误'}）")
+
     res = {
         "code": code,
         "name": info.get("name", ""),
         "industry": info.get("industry", ""),
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "quote": run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30),
+        "data_quality": {
+            "status": "degraded" if dq_warnings else "ok",
+            "warnings": dq_warnings,
+        },
+        "quote": quote,
         "financials_recent_4q": fin_summary,
         "technical_last_10d": tech,
-        "news": run_py(
-            DATA_DIR / "scripts" / "fetch_company_news.py",
-            ["--code", code, "--days", str(args.news_days), "--json"],
-            DATA_DIR,
-            45,
-        ),
+        "news": news,
         "upcoming_unlocks_90d": unlocks,
         "recent_holder_changes_90d": holder_changes,
     }
@@ -538,6 +690,15 @@ def cmd_diagnose(args):
 
 
 def cmd_scan(args):
+    _validate_range(args.top_n, "top_n", min_val=1, max_val=5000)
+    _validate_range(args.max_buys, "max_buys", min_val=1, max_val=50)
+    _validate_range(args.budget, "budget", min_val=0, max_val=1e10, min_inclusive=False)
+    _validate_range(args.slots, "slots", min_val=1, max_val=20)
+    _validate_range(args.max_price, "max_price", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.max_20d_gain, "max_20d_gain", min_val=0, max_val=500, min_inclusive=False)
+    _validate_range(args.max_ma20_dev, "max_ma20_dev", min_val=0, max_val=200, min_inclusive=False)
+    _validate_range(args.industry_cap, "industry_cap", min_val=1, max_val=20)
+
     import pandas as pd
     from paper_trading.market_data import MarketDataProvider
     from strategy_lab import strategy_params
@@ -655,11 +816,11 @@ def cmd_scan(args):
             if r is not None:
                 hits.append(r)
 
-    strict_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and not h["over_ma20_cap"]]
-    demoted_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and h["over_ma20_cap"]]
+    strict_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and not h["chase_warning"]]
+    demoted_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and h["chase_warning"]]
     near_items = [h for h in hits if h["is_near"]]
 
-    strict_items.sort(key=lambda x: (x["chase_warning"], -x["score"]))
+    strict_items.sort(key=lambda x: -x["score"])
     demoted_items.sort(key=lambda x: (x["dist_to_ma20_pct"], -x["score"]))
     near_items.sort(key=lambda x: (x["dist_to_ma20_pct"], -x["score"]))
 
@@ -668,13 +829,36 @@ def cmd_scan(args):
     near_pool = near_items[:20]
 
     codes_needed = sorted({h["code"] for h in strict_pool + demoted_pool + near_pool})
-    name_map = fetch_names(codes_needed)
+    name_map, sector_meta = fetch_names_with_meta(codes_needed)
+    unknown_ind_count = 0
     for h in strict_pool + demoted_pool + near_pool:
         info = name_map.get(h["code"], {})
         h["name"] = info.get("name", "")
         h["industry"] = info.get("industry", "未知") or "未知"
+        if h["industry"] == "未知":
+            unknown_ind_count += 1
 
-    def diversify(items, limit, tag=None):
+    dq_warnings = []
+    industry_data_ok = bool(sector_meta.get("sector_ok", True))
+    if codes_needed and (not industry_data_ok or unknown_ind_count == len(codes_needed)):
+        industry_data_ok = False
+        err_hint = f"（{sector_meta.get('sector_error')}）" if sector_meta.get("sector_error") else ""
+        filter_note = ""
+        if excluded_ind or preferred_ind:
+            filter_note = "；排除/偏好行业过滤无法生效，"
+        dq_warnings.append(f"行业信息获取失败或全部为“未知”{err_hint}{filter_note}已降级为仅技术面筛选。")
+    elif unknown_ind_count > 0:
+        dq_warnings.append(f"有 {unknown_ind_count}/{len(codes_needed)} 只候选股行业为“未知”，同行业上限及排除/偏好过滤对其不完全生效。")
+
+    def _demoted_reason(it: dict) -> str:
+        reasons = []
+        if it.get("dist_to_ma20_pct", 0) > max_ma20_dev:
+            reasons.append(f"偏离MA20>{max_ma20_dev:g}%")
+        if it.get("prev_20d_ret_pct", 0) > max_20d_gain:
+            reasons.append(f"近20日涨幅>{max_20d_gain:g}%")
+        return f"{'/'.join(reasons) or '触发防追高阈值'}，防追高降级等回踩"
+
+    def diversify(items, limit, tag=None, tag_fn=None):
         filtered = []
         for it in items:
             ind_lower = it["industry"].lower()
@@ -693,7 +877,9 @@ def cmd_scan(args):
                 continue
             ind_counts[ind] = ind_counts.get(ind, 0) + 1
             clean = {k: v for k, v in it.items() if k not in ("is_strict_prev", "is_strict_last", "is_near", "over_ma20_cap")}
-            if tag:
+            if tag_fn:
+                clean["watch_tag"] = tag_fn(it)
+            elif tag:
                 clean["watch_tag"] = tag
             out.append(clean)
             if len(out) >= limit:
@@ -701,9 +887,13 @@ def cmd_scan(args):
         return out
 
     strict_out = diversify(strict_pool, args.max_buys)
-    demoted_tag = f"偏离MA20>{max_ma20_dev:.0f}%，等回踩不追"
-    demoted_out = diversify(demoted_pool, 5, tag=demoted_tag)
+    demoted_out = diversify(demoted_pool, 5, tag_fn=_demoted_reason)
     near_out = diversify(near_pool, 5)
+
+    if effective_slots == 0:
+        action_advice = "当前大盘红灯，建议开仓数为 0；以下候选池仅供观察学习，不建议新开仓。"
+    else:
+        action_advice = f"当前建议最多开仓 {effective_slots} 只，请先对候选股运行 diagnose 做财报与事件排雷后再决定是否加入观察池。"
 
     plan_dict = {
         "total_budget_cny": budget,
@@ -717,12 +907,20 @@ def cmd_scan(args):
         "stop_loss_pct": stop_loss_pct,
         "anti_chase_20d_threshold_pct": max_20d_gain,
         "anti_chase_ma20_dev_cap_pct": max_ma20_dev,
-        "anti_chase_rule_reminder": f"偏离 MA20 超过 {max_ma20_dev:g}% 或次日高开超 3% 一律不追，优先看回踩支撑区间",
+        "anti_chase_rule_reminder": f"偏离 MA20 超过 {max_ma20_dev:g}% 或近20日涨幅超 {max_20d_gain:g}% 或次日高开超 3% 一律不追，优先看回踩支撑区间",
     }
 
     output = {
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "profile_configured": prof["configured"],
+        "action_advice": action_advice,
+        "data_quality": {
+            "status": "degraded" if dq_warnings else "ok",
+            "industry_data_ok": industry_data_ok,
+            "sector_error": sector_meta.get("sector_error"),
+            "unknown_industry_candidates": unknown_ind_count,
+            "warnings": dq_warnings,
+        },
         "active_strategy": {
             "style": style_key,
             "style_label": preset["label"],
@@ -803,9 +1001,14 @@ def check_stop_loss_cooldown(
 
 
 def cmd_log_add(args):
+    code = _validate_code(args.code)
+    _validate_range(args.lots, "lots", min_val=1, max_val=100000)
+    _validate_range(args.price, "price", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.stop_loss, "stop_loss", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.target_price, "target_price", min_val=0, max_val=10000, min_inclusive=False)
+
     prof = load_profile()
     records = load_journal()
-    code = _clean_code(args.code)
     cooldown_days = int(prof.get("cooldown_trading_days", 5))
     stop_loss_pct = float(prof.get("stop_loss_pct", 7.0))
     cooldown = check_stop_loss_cooldown(
@@ -848,15 +1051,21 @@ def cmd_log_add(args):
 
 
 def cmd_log_close(args):
+    if args.id is None and not (args.code and str(args.code).strip()):
+        _fail("请至少提供 --id 或 --code 参数之一")
+    if args.id is not None:
+        _validate_range(args.id, "id", min_val=1)
+    target_code = _validate_code(args.code) if args.code else None
+    _validate_range(args.price, "price", min_val=0, max_val=10000, min_inclusive=False)
+
     records = load_journal()
     target = None
     for r in records:
-        if r.get("id") == args.id or (args.code and _clean_code(r.get("code")) == _clean_code(args.code) and r.get("status") == "watching"):
+        if (args.id is not None and r.get("id") == args.id) or (target_code and _clean_code(r.get("code")) == target_code and r.get("status") == "watching"):
             target = r
             break
     if not target:
-        print(json.dumps({"ok": False, "error": "未找到对应的观察中记录"}, ensure_ascii=False, indent=2))
-        return
+        _fail("未找到对应的观察中记录", code=1)
     exit_price = args.price
     if exit_price is None:
         q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", target["code"], "--json"], DATA_DIR, 30)
@@ -867,8 +1076,22 @@ def cmd_log_close(args):
     target["exit_price"] = float(exit_price) if exit_price is not None else None
     target["exit_note"] = args.note
     if target.get("entry_price") and target.get("exit_price"):
-        target["realized_return_pct"] = round((target["exit_price"] / target["entry_price"] - 1) * 100, 2)
-        target["realized_pnl_cny"] = round((target["exit_price"] - target["entry_price"]) * 100 * target.get("lots", 1), 2)
+        lots = target.get("lots", 1)
+        buy_amt = target["entry_price"] * 100 * lots
+        sell_amt = target["exit_price"] * 100 * lots
+        gross_ret = round((target["exit_price"] / target["entry_price"] - 1) * 100, 2)
+        gross_pnl = round((target["exit_price"] - target["entry_price"]) * 100 * lots, 2)
+        prof = load_profile()
+        fees = calc_roundtrip_fees(buy_amt, sell_amt, prof["fee_config"])
+        net_pnl = round(gross_pnl - fees["total_fee_cny"], 2)
+        net_ret = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
+        target["realized_return_pct"] = gross_ret
+        target["realized_pnl_cny"] = gross_pnl
+        target["realized_gross_return_pct"] = gross_ret
+        target["realized_gross_pnl_cny"] = gross_pnl
+        target["estimated_fee_cny"] = fees["total_fee_cny"]
+        target["realized_net_pnl_cny"] = net_pnl
+        target["realized_net_return_pct"] = net_ret
     save_journal(records)
     print(json.dumps({"ok": True, "closed": target}, ensure_ascii=False, indent=2))
 

@@ -214,7 +214,7 @@ def _clean_code(code: str) -> str:
 
 
 def do_diagnose(code: str, no_clipboard: bool = False) -> int:
-    code = _clean_code(code)
+    code = code.strip()
     print(f"正在抓取 {code} 的近4期财报、技术指标、解禁与增减持数据...")
     ok, data = run_cli(["diagnose", code])
     if not ok:
@@ -398,36 +398,50 @@ def run_interactive() -> int:
             print("无效选项，请输入 0~7。")
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="通用 AI 提示词导出工具 v3.5（支持 Kimi / DeepSeek / 任意 AI）")
     parser.add_argument("--interactive", action="store_true", help="启动交互式中文菜单（首次运行自动引导定制专属策略）")
-    parser.add_argument("--no-clipboard", action="store_true", help="仅保存 txt 文件，不写入剪贴板")
+    parser.add_argument("--no-clipboard", dest="no_clipboard_root", action="store_true", help="仅保存 txt 文件，不写入剪贴板（可放在子命令前或后）")
     sub = parser.add_subparsers(dest="cmd")
 
-    sub.add_parser("market", help="导出大盘红黄绿灯分析提示词")
+    def add_no_clip(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--no-clipboard", dest="no_clipboard_sub", action="store_true", help="仅保存 txt 文件，不写入剪贴板")
+
+    p_market = sub.add_parser("market", help="导出大盘红黄绿灯分析提示词")
+    add_no_clip(p_market)
+
     p_scan = sub.add_parser("scan", help="导出选股扫描分析提示词（默认继承个人策略档案）")
     p_scan.add_argument("--budget", type=float, default=None)
     p_scan.add_argument("--slots", type=int, default=None)
     p_scan.add_argument("--max-price", type=float, default=None)
     p_scan.add_argument("--top-n", type=int, default=350)
+    add_no_clip(p_scan)
 
     p_diag = sub.add_parser("diagnose", help="导出单股诊断排雷提示词")
     p_diag.add_argument("code")
+    add_no_clip(p_diag)
 
-    sub.add_parser("log-review", help="导出观察账本复盘提示词")
+    p_rev = sub.add_parser("log-review", help="导出观察账本复盘提示词")
+    add_no_clip(p_rev)
 
+    return parser
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = build_parser()
     args = parser.parse_args()
+    no_clipboard = bool(args.no_clipboard_root or getattr(args, "no_clipboard_sub", False))
     if args.interactive or not args.cmd:
         return run_interactive()
     if args.cmd == "market":
-        return do_market(no_clipboard=args.no_clipboard)
+        return do_market(no_clipboard=no_clipboard)
     if args.cmd == "scan":
-        return do_scan(args.budget, args.slots, args.max_price, args.top_n, no_clipboard=args.no_clipboard)
+        return do_scan(args.budget, args.slots, args.max_price, args.top_n, no_clipboard=no_clipboard)
     if args.cmd == "diagnose":
-        return do_diagnose(args.code, no_clipboard=args.no_clipboard)
+        return do_diagnose(args.code, no_clipboard=no_clipboard)
     if args.cmd == "log-review":
-        return do_log_review(no_clipboard=args.no_clipboard)
+        return do_log_review(no_clipboard=no_clipboard)
     return 0
 
 

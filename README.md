@@ -1,6 +1,6 @@
 # a-share-smallcap-advisor
 
-**面向小资金与新手观察期的 A 股稳健分析工具 & 通用 AI Skill（v3.4）**
+**面向小资金与新手观察期的 A 股稳健分析工具 & 通用 AI Skill（v3.5）**
 
 *Free A-share market-regime filter, anti-chasing screener, 4-quarter fundamental risk audit, and paper-trading journal — works with **any AI** (Kimi, DeepSeek, Doubao, Qwen, Cherry Studio, Cursor, Trae, Claude, ChatGPT, Gemini).*
 
@@ -45,7 +45,7 @@ flowchart LR
     U["用户"] --> M1["方案1: 通用剪贴板模式<br/>prompt_exporter.py"]
     U --> M2["方案2: 标准本地 MCP<br/>mcp_server.py (零依赖)"]
     U --> M3["方案3: Agent Skill / AGENTS.md<br/>SKILL.md"]
-    M1 --> CLI["scripts/assistant_cli.py<br/>(v3.4 风控与排雷引擎)"]
+    M1 --> CLI["scripts/assistant_cli.py<br/>(v3.5 个性化风控与排雷引擎)"]
     M2 --> CLI
     M3 --> CLI
     CLI --> UP["repos/a-share-skill<br/>(MIT 免费数据与趋势策略)"]
@@ -159,7 +159,7 @@ python experiments/walkforward_1y.py --start-date 2025-12-01 --top-n 150
 - **免费数据源偶尔报错或返回空值怎么办？**
   底层依赖 AkShare / 东方财富 / 巨潮资讯等公开免费接口，盘中高峰期或网络波动可能触发限流或字段为空；建议稍后重试，或配合 AI 的联网搜索功能补全公告与舆情。
 - **免五账户怎么调整手续费？**
-  打开 `scripts/assistant_cli.py`，修改 `FEE_CONFIG["commission_min_cny"] = 0.0`。
+  无需修改源码：在首次引导向导中选择「是（免五）」，或直接运行 `python scripts/assistant_cli.py profile-set --commission-min 0`（也可以在 MCP 对话中让 AI 调用 `ashare_profile_set` 设置 `commission_min=0`）。
 - **隐私数据会上传到 GitHub 吗？**
   不会。`.gitignore` 已默认忽略 `journal/observation_log.json`、`cache/`、`exports/`、`.venv/` 以及所有包含本机绝对路径的自动生成配置。
 

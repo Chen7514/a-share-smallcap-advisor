@@ -28,6 +28,60 @@ jobs:
       - name: Check setup.sh syntax
         run: bash -n setup.sh
 
+      - name: Validate requirements and installer checks
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          reqs = Path("requirements.txt").read_text(encoding="utf-8")
+          assert any(ln.strip().lower().startswith("mytt") for ln in reqs.splitlines()), "MyTT missing from requirements.txt"
+          ps1 = Path("setup.ps1").read_text(encoding="utf-8-sig")
+          assert '-join "`n"' in ps1, "setup.ps1 must join MCP output before -notmatch"
+          print("requirements.txt & setup.ps1 checks OK")
+          PY
+
+      - name: Validate CLI input guards and prompt_exporter flags
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys
+          # Invalid profile values must fail non-zero and return ok: false
+          p = subprocess.run(
+              [sys.executable, "scripts/assistant_cli.py", "profile-set", "--budget", "-100"],
+              text=True, capture_output=True,
+          )
+          assert p.returncode != 0, f"Expected non-zero exit for negative budget, got {p.returncode}"
+          assert json.loads(p.stdout).get("ok") is False
+
+          # Invalid stock code must fail fast non-zero
+          p2 = subprocess.run(
+              [sys.executable, "scripts/assistant_cli.py", "diagnose", "abc"],
+              text=True, capture_output=True,
+          )
+          assert p2.returncode != 0, f"Expected non-zero exit for invalid code, got {p2.returncode}"
+          assert json.loads(p2.stdout).get("ok") is False
+
+          # prompt_exporter must accept --no-clipboard before and after every subcommand
+          for argv in [
+              ["--no-clipboard", "market"],
+              ["market", "--no-clipboard"],
+              ["--no-clipboard", "scan"],
+              ["scan", "--no-clipboard"],
+              ["--no-clipboard", "diagnose", "000001"],
+              ["diagnose", "000001", "--no-clipboard"],
+              ["--no-clipboard", "log-review"],
+              ["log-review", "--no-clipboard"],
+          ]:
+              chk = subprocess.run(
+                  [sys.executable, "-c",
+                   "import sys; sys.path.insert(0, 'scripts'); import prompt_exporter as pe; "
+                   "p = pe.build_parser(); a = p.parse_args(sys.argv[1:]); "
+                   "assert (a.no_clipboard_root or getattr(a, 'no_clipboard_sub', False)) is True",
+                   *argv],
+                  text=True, capture_output=True,
+              )
+              assert chk.returncode == 0, f"Flag parse failed for {argv}: {chk.stderr}"
+          print("CLI guards & prompt_exporter flags OK")
+          PY
+
       - name: Validate JSON files
         run: |
           python -c "import json; assert json.load(open('journal/observation_log.example.json', encoding='utf-8')) == []"
