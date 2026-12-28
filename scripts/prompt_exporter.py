@@ -174,6 +174,34 @@ def do_log_review(no_clipboard: bool = False) -> int:
     return 0
 
 
+def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) -> float:
+    cleaned = raw.strip().replace(",", "").rstrip("元万").strip()
+    if not cleaned:
+        return default
+    try:
+        val = float(cleaned)
+        if val < min_val:
+            raise ValueError
+        return val
+    except ValueError:
+        print(f"[提示] {label} 输入无效（{raw}），已使用默认值 {default:g}。")
+        return default
+
+
+def _parse_int(raw: str, default: int, label: str, min_val: int = 1) -> int:
+    cleaned = raw.strip().rstrip("手仓只").strip()
+    if not cleaned:
+        return default
+    try:
+        val = int(cleaned)
+        if val < min_val:
+            raise ValueError
+        return val
+    except ValueError:
+        print(f"[提示] {label} 输入无效（{raw}），已使用默认值 {default}。")
+        return default
+
+
 def run_interactive() -> int:
     while True:
         print("\n" + "=" * 56)
@@ -187,37 +215,58 @@ def run_interactive() -> int:
         print(" [5] 添加股票到模拟观察账本（直接写入本地）")
         print(" [6] 平仓结清模拟观察账本中的股票（直接更新本地）")
         print(" [0] 退出")
-        choice = input("\n请输入序号并回车：").strip()
+        try:
+            choice = input("\n请输入序号并回车：").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\n已退出。")
+            return 0
 
         if choice == "0":
             return 0
         if choice == "1":
             do_market()
         elif choice == "2":
-            b_str = input("总预算（元，默认 15000，直接回车使用默认）：").strip()
-            s_str = input("基础仓位数（默认 3，直接回车使用默认）：").strip()
-            p_str = input("单股最高价（元，默认 50，直接回车使用默认）：").strip()
-            budget = float(b_str) if b_str else 15000.0
-            slots = int(s_str) if s_str else 3
-            max_price = float(p_str) if p_str else 50.0
+            try:
+                b_str = input("总预算（元，默认 15000，直接回车使用默认）：")
+                s_str = input("基础仓位数（默认 3，直接回车使用默认）：")
+                p_str = input("单股最高价（元，默认 50，直接回车使用默认）：")
+            except (KeyboardInterrupt, EOFError):
+                print("\n已取消。")
+                continue
+            budget = _parse_float(b_str, 15000.0, "总预算")
+            slots = _parse_int(s_str, 3, "基础仓位数")
+            max_price = _parse_float(p_str, 50.0, "单股最高价")
             do_scan(budget, slots, max_price)
         elif choice == "3":
-            code = input("请输入 6 位 A 股代码（如 000001）：").strip()
+            try:
+                code = input("请输入 6 位 A 股代码（如 000001）：").strip()
+            except (KeyboardInterrupt, EOFError):
+                print("\n已取消。")
+                continue
             if code:
                 do_diagnose(code)
         elif choice == "4":
             do_log_review()
         elif choice == "5":
-            code = input("请输入 6 位股票代码：").strip()
-            name = input("请输入股票名称：").strip()
-            lots = input("手数（默认 1）：").strip() or "1"
-            reason = input("简短理由（可选）：").strip()
+            try:
+                code = input("请输入 6 位股票代码：").strip()
+                name = input("请输入股票名称：").strip()
+                lots_raw = input("手数（默认 1）：")
+                reason = input("简短理由（可选）：").strip()
+            except (KeyboardInterrupt, EOFError):
+                print("\n已取消。")
+                continue
+            lots = _parse_int(lots_raw, 1, "手数")
             if code and name:
-                ok, out = run_cli(["log-add", code, name, "--lots", lots, "--reason", reason])
+                ok, out = run_cli(["log-add", code, name, "--lots", str(lots), "--reason", reason])
                 print(out if ok else f"[失败] {out}")
         elif choice == "6":
-            code = input("请输入要平仓的 6 位股票代码：").strip()
-            note = input("离场原因（可选）：").strip()
+            try:
+                code = input("请输入要平仓的 6 位股票代码：").strip()
+                note = input("离场原因（可选）：").strip()
+            except (KeyboardInterrupt, EOFError):
+                print("\n已取消。")
+                continue
             if code:
                 ok, out = run_cli(["log-close", "--code", code, "--note", note])
                 print(out if ok else f"[失败] {out}")

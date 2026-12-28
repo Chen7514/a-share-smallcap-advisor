@@ -32,7 +32,6 @@ from paper_trading.market_data import MarketDataProvider
 from strategy_lab import strategy_params
 from strategy_lab.strategies import trend_pullback
 
-START_DATE = "2025-12-22"
 INITIAL_CASH = 15000.0
 MAX_SLOTS = 4
 MAX_PRICE = 80.0
@@ -301,6 +300,8 @@ def main():
     sh_df = provider.get_history("sh000001", count=300)
     sh_df["date"] = pd.to_datetime(sh_df["time"]).dt.strftime("%Y-%m-%d")
     master_dates = sh_df[sh_df["date"] >= args.start_date].sort_values("date")["date"].tolist()
+    if not master_dates:
+        raise SystemExit(f"No trading dates found on or after {args.start_date}")
 
     r_v2 = run_simulation(panel, master_dates, hs300_above_ma20, industry_map, "v2")
     r_v3 = run_simulation(panel, master_dates, hs300_above_ma20, industry_map, "v3")

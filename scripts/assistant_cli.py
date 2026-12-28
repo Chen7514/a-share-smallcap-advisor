@@ -421,7 +421,8 @@ def cmd_scan(args):
 def load_journal() -> list:
     if not JOURNAL_FILE.exists():
         return []
-    return json.loads(JOURNAL_FILE.read_text(encoding="utf-8"))
+    raw = JOURNAL_FILE.read_text(encoding="utf-8").strip()
+    return json.loads(raw) if raw else []
 
 
 def save_journal(records: list):

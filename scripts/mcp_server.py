@@ -171,7 +171,10 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> tuple[bool, str]:
         if args.get("price") is not None:
             cli_args += ["--price", str(float(args["price"]))]
         if args.get("lots") is not None:
-            cli_args += ["--lots", str(int(args["lots"]))]
+            lots_val = int(args["lots"])
+            if lots_val < 1:
+                return False, "参数 lots 必须为 >= 1 的整数"
+            cli_args += ["--lots", str(lots_val)]
         if args.get("stop_loss") is not None:
             cli_args += ["--stop-loss", str(float(args["stop_loss"]))]
         if args.get("target_price") is not None:
@@ -184,6 +187,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> tuple[bool, str]:
         return run_cli(["log-review"])
 
     if name == "ashare_log_close":
+        if args.get("id") is None and not str(args.get("code") or "").strip():
+            return False, "请至少提供 id 或 code 参数之一"
         cli_args = ["log-close"]
         if args.get("id") is not None:
             cli_args += ["--id", str(int(args["id"]))]
@@ -234,6 +239,14 @@ def handle_message(msg: dict[str, Any]) -> None:
 
     if method == "tools/list":
         send_response({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+        return
+
+    if method == "resources/list":
+        send_response({"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}})
+        return
+
+    if method == "prompts/list":
+        send_response({"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}})
         return
 
     if method == "tools/call":
