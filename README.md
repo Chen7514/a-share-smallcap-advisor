@@ -14,6 +14,8 @@
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
+<p><strong>中文</strong> · <a href="./README_EN.md">English</a></p>
+
 > [!WARNING]
 > **免责声明**：本项目基于公开免费行情/财报数据接口与规则化风控逻辑构建，**仅供量化学习、编程研究与模拟盘观察验证，不构成任何真实投资建议或荐股服务**。股市有风险，决策需谨慎。
 
@@ -136,6 +138,7 @@ chmod +x setup.sh
 ├── SKILL.md                    # 平台无关通用 Skill 模板
 ├── AGENTS.md                   # 编程 Agent 自动发现说明
 ├── setup.ps1 / setup.sh        # Windows / macOS·Linux 一键安装与自检脚本
+├── Dockerfile / glama.json     # Docker 运行镜像与 Glama 索引声明
 └── .github/workflows/ci.yml    # 零网络 CI（语法 + bash -n + MCP 握手自检）
 ```
 

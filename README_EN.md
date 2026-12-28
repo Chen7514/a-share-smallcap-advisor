@@ -1,0 +1,78 @@
+# a-share-smallcap-advisor
+
+**AI-agnostic China A-share stock analysis toolkit & zero-dependency MCP server (`v3.4`)**
+
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/MCP-Stdio%20Zero--Dep-6366F1?style=flat-square" alt="MCP Zero-Dep" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-22C55E?style=flat-square" alt="Cross-Platform" />
+  <img src="https://img.shields.io/badge/License-MIT-0EA5E9?style=flat-square" alt="MIT License" />
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml"><img src="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest"><img src="https://img.shields.io/github/v/release/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=2563EB" alt="Latest Release" /></a>
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
+</p>
+
+<p><a href="./README.md">中文</a> · <strong>English</strong></p>
+
+> [!WARNING]
+> **Disclaimer**: Built on free public market-data interfaces and rule-based screening logic for **educational research, programming practice, and paper-trading observation only**. Nothing here constitutes investment advice.
+
+---
+
+## Preview
+
+![Market Regime and Zero-Dep MCP Tools Preview](./assets/demo-market-mcp.svg)
+
+![Diagnose 4Q Financial Audit Preview](./assets/demo-diagnose.svg)
+
+---
+
+## Why This Project?
+
+1. **No hallucinated stock prices or financials**: Local Python scripts fetch real quotes, the latest 4 quarters of financial statements, 90-day lockup expirations, and shareholder changes before handing data to any LLM.
+2. **Works with any AI**: Supports **clipboard copy-paste mode** (Kimi, DeepSeek, Doubao, Qwen, ChatGPT, Gemini), a **zero-dependency stdio MCP server** (Cherry Studio, Cursor, Trae, Windsurf, Claude Desktop, Cline, Kimi Code), and **standard `SKILL.md` / `AGENTS.md`**.
+3. **Zero paid API keys**: Relies purely on free public A-share data sources with built-in risk controls tailored for small-capital beginners.
+
+---
+
+## Quick Start
+
+> Prefer a direct download? Grab the latest `.zip` from the [Releases page](https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest).
+
+### Windows
+1. Install **Python 3.10+** (check `Add python.exe to PATH`).
+2. Run **`一键安装环境.bat`** (creates `.venv`, installs dependencies, generates personalized `SKILL_通用AI指令.md`, skill zip, and `mcp_config_本地MCP配置.json`, and runs self-checks).
+3. Run **`启动股票分析助手(通用模式).bat`** for interactive copy-paste mode, or import the generated MCP config JSON into your MCP client.
+
+### macOS / Linux
+```bash
+chmod +x setup.sh
+./setup.sh
+./.venv/bin/python scripts/prompt_exporter.py --interactive
+```
+
+### Docker (MCP stdio Server)
+```bash
+docker build -t a-share-smallcap-advisor .
+docker run -i --rm a-share-smallcap-advisor
+```
+
+---
+
+## Exposed MCP Tools (6)
+
+| Tool | Description |
+| :--- | :--- |
+| `ashare_market` | HS300 3-tier market regime light (Green/Yellow/Red), major index snapshots, and hot sectors |
+| `ashare_scan` | Mainboard liquidity screener with anti-chasing cap (`MA20 <= 8%`) and max 1 stock per sector |
+| `ashare_diagnose` | Single-stock 4-quarter financials with red-flag checks, 10d technicals, 90d unlocks & holder changes |
+| `ashare_log_add` | Add a stock to the local paper-trading journal (default `-7%` stop-loss + 5-trading-day cooldown check) |
+| `ashare_log_review` | Review gross & fee-adjusted net returns, trailing take-profit, and stop-loss / exit alerts |
+| `ashare_log_close` | Close a paper-trading record and archive realized P&L |
+
+---
+
+## License & Attribution
+
+- Core wrapper scripts & MCP server: **MIT License** ([LICENSE](./LICENSE)).
+- Upstream data fetcher & baseline strategy library: [shouldnotappearcalm/a-share-skill](https://github.com/shouldnotappearcalm/a-share-skill) (**MIT License**, see [repos/a-share-skill/LICENSE](./repos/a-share-skill/LICENSE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)).
