@@ -9,6 +9,9 @@
   <img src="https://img.shields.io/badge/MCP-Stdio%20Zero--Dep-6366F1?style=flat-square" alt="MCP Zero-Dep" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-22C55E?style=flat-square" alt="Cross-Platform" />
   <img src="https://img.shields.io/badge/License-MIT-0EA5E9?style=flat-square" alt="MIT License" />
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml"><img src="https://github.com/Chen7514/a-share-smallcap-advisor/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest"><img src="https://img.shields.io/github/v/release/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=2563EB" alt="Latest Release" /></a>
+  <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
 > [!WARNING]
@@ -63,6 +66,8 @@ flowchart LR
 ---
 
 ## 快速开始
+
+> 不熟悉 Git？直接前往 [Releases 页面](https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest) 下载最新的 .zip 压缩包，解压即可使用。
 
 ### Windows
 1. 确保已安装 **Python 3.10+**（安装时勾选 `Add python.exe to PATH`）。
