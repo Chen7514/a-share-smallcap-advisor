@@ -15,7 +15,8 @@ data/*
 exports/*
 !exports/.gitkeep
 
-# Personal observation journal & backups
+# Personal observation journal, profile & backups
+config/user_profile.json
 journal/observation_log.json
 journal/*.bak_*
 

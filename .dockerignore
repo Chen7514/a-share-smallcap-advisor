@@ -5,6 +5,7 @@ __pycache__
 cache/*
 exports/*
 data/*
+config/user_profile.json
 journal/observation_log.json
 journal/*.bak_*
 *.zip

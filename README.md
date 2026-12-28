@@ -62,7 +62,7 @@ flowchart LR
 | 你常用的 AI / 客户端 | 推荐方案 | 上手难度 |
 | :--- | :--- | :--- |
 | **Kimi 网页版/App、DeepSeek、豆包、通义千问、元宝、ChatGPT、Gemini** | **方案 1：通用剪贴板模式**（本地抓数据 → 自动复制提示词 → 切到 AI 按 `Ctrl+V`/`Cmd+V`） | ⭐ 零配置 |
-| **Cherry Studio（接任意 API）、Cursor、Trae、Windsurf、Claude Desktop、Cline、Kimi Code** | **方案 2：标准本地 MCP 直连**（导入自动生成的 MCP JSON，AI 自动调 6 个本地工具） | ⭐⭐ 一次导入 |
+| **Cherry Studio（接任意 API）、Cursor、Trae、Windsurf、Claude Desktop、Cline、Kimi Code** | **方案 2：标准本地 MCP 直连**（导入自动生成的 MCP JSON，AI 自动调 8 个本地工具） | ⭐⭐ 一次导入 |
 | **Kimi Code、Claude Code、Codex、OpenCode、Antigravity、Gemini CLI** | **方案 3：通用 Skill / AGENTS.md**（直接打开仓库目录，或导入生成的 `SKILL_通用AI指令.md`） | ⭐⭐ 开箱即用 |
 | **Gemini 网页版 / Claude.ai / ChatGPT / Open WebUI**（可选远程直连） | **方案 4：云端远程连接桥**（使用 `npx -y gemini-local-master-hub`，需 Node.js 18+） | ⭐⭐⭐ 进阶可选 |
 
@@ -86,15 +86,18 @@ chmod +x setup.sh
 
 ---
 
-## 核心风控规则（v3.4）
+## 核心特性与个性化风控（v3.5）
 
-| 模块 | 默认规则 |
+**不再把资金和策略写死！** 首次使用时会通过简短问答采集你自己的可用资金、期望分仓数、风险风格（6 选 1）、单股最高价、止损比例、行业排除/偏好和券商佣金（是否免五），保存到本地 `config/user_profile.json`，之后所有分析、选股和复盘都严格按你的专属档案运行：
+
+| 模块 | 默认逻辑 |
 | :--- | :--- |
-| **沪深 300 三档红黄绿灯** | 绿灯（≥ MA20）正常最多 **3 仓**；黄灯（< MA20 但守住 MA60 且 MA20 未下行）防守最多 **1 仓**；红灯（跌破 MA20 且跌破 MA60 或 MA20 下行）**0 仓休息** |
-| **小资金分仓与分散** | 默认总预算 15,000 元、单股最高价 50 元、**同行业最多 1 只**，自动换算建议手数 |
-| **防追高铁律与三池分流** | 严格买点池（偏离 MA20 ≤ 8%）、防追高降级池（> 8% 等回踩）、临近买点蓄势池（距 MA20 0%~4.5%、RSI 40~65）；次日高开 > 3% 一律不追 |
+| **首次定制专属策略** | 支持 6 种内置策略风格：保守低波型、稳健趋势型、超跌低吸型、波段动量型、强势轮动型、激进龙头型，随时可重新配置 |
+| **沪深 300 三档红黄绿灯** | 绿灯（≥ MA20）按你的基础仓位；黄灯（< MA20 但守住 MA60 且 MA20 未下行）减半防守；红灯按风格空仓休息或超跌轻仓试错 |
+| **动态分仓与行业定制** | 按你的总资金和仓位自动换算建议手数与股价上限，支持排除不想碰的行业、优先关注偏好行业，并可自定义同行业最多只数 |
+| **防追高与三池分流** | 严格买点池、防追高降级池（等回踩不追）、临近买点蓄势池；阈值跟随你的策略风格自动调整 |
 | **近 4 期财报与事件排雷** | 营收/归母净利同比、扣非净利、ROE、资产负债率 + 自动财务红灯 + 未来 90 天解禁 + 近 90 天股东增减持 |
-| **模拟账本与离场优先级** | 默认 -7% 硬止损 > 移动止盈（浮盈 ≥ 15% 后回撤 ≥ 8%）> 策略离场信号；止损后 **5 个交易日冷静期**；扣费模拟（万 2.5 最低 5 元 + 过户费 + 印花税） |
+| **模拟账本与离场优先级** | 个人硬止损 > 移动止盈 > 当前策略离场信号；止损冷静期与券商手续费（支持免五）均跟随你的档案 |
 
 ---
 
@@ -127,9 +130,10 @@ chmod +x setup.sh
 ```text
 .
 ├── scripts/
-│   ├── assistant_cli.py        # 统一 CLI 入口（market/scan/diagnose/log-*）
-│   ├── mcp_server.py           # 零依赖标准 MCP stdio 服务（暴露 6 个工具）
-│   └── prompt_exporter.py      # 跨平台剪贴板提示词导出器（Win/macOS/Linux）
+│   ├── assistant_cli.py        # 统一 CLI 入口（profile-*/market/scan/diagnose/log-*）
+│   ├── mcp_server.py           # 零依赖标准 MCP stdio 服务（暴露 8 个工具）
+│   └── prompt_exporter.py      # 跨平台剪贴板导出器 + 首次配置引导向导
+├── config/                     # 个人策略档案目录（仅追踪空模板 user_profile.example.json）
 ├── experiments/
 │   ├── blind_backtest_1m.py    # 短期盲测脚本
 │   └── walkforward_1y.py       # 近一年滚动回测对比脚本（支持 --start-date）

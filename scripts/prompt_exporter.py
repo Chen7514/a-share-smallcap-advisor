@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Universal Copy-Paste Prompt Exporter for A-Share Assistant v3.4.
-Runs local data scripts and packages real-time JSON + analysis rules into a ready-to-paste prompt
-for ANY AI (Kimi, DeepSeek, Doubao, Qwen, Yuanbao, ChatGPT, Claude, Gemini, etc.).
+Universal Copy-Paste Prompt Exporter for A-Share Assistant v3.5.
+Includes a first-run personalized onboarding wizard (`config/user_profile.json`) so every user
+runs their OWN capital, slot count, strategy style, stop-loss, industry filters, and broker fees.
+Works with ANY AI (Kimi, DeepSeek, Doubao, Qwen, Yuanbao, ChatGPT, Claude, Gemini, etc.).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -16,15 +18,29 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CLI_PATH = Path(__file__).resolve().parent / "assistant_cli.py"
+PROFILE_FILE = BASE_DIR / "config" / "user_profile.json"
 EXPORTS_DIR = BASE_DIR / "exports"
 PYTHON_EXE = Path(sys.executable)
 
-RULES_SUMMARY = """分析规则（A股小资金稳健风控 v3.4）：
-- 沪深300三档红黄绿灯：绿灯(>=MA20)正常最多3仓；黄灯(<MA20但守住MA60且MA20未下行)防守最多1仓；红灯(跌破MA20且跌破MA60或MA20下行)0仓空仓休息。
-- 防追高铁律：偏离MA20超过8%或次日高开超3%一律不追；近20日涨幅超40%预警；同行业最多选1只。
-- 风险红线：扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。
-- 离场优先级：-7%硬止损 > 移动止盈(最高浮盈>=15%且回撤>=8%) > 策略离场信号；止损后5个交易日冷静期。
-- 输出要求：请用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/-7%止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。若你支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"""
+STYLE_MENU = [
+    ("1", "conservative", "保守低波型", "低波动蓄势突破，止损5%，严控追高"),
+    ("2", "balanced", "稳健趋势型", "上升趋势回踩买点，止损7%，平衡胜率"),
+    ("3", "oversold", "超跌低吸型", "急跌反弹低吸，红灯期允许1仓试错"),
+    ("4", "momentum", "波段动量型", "均线多头放量突破，止损8%，弹性更高"),
+    ("5", "rotation", "强势轮动型", "短期动量与波动可控轮动，快进快出"),
+    ("6", "leader", "激进龙头型", "主板趋势龙头突破，止损9%，高波动高弹性"),
+]
+
+
+def load_active_profile() -> dict:
+    if PROFILE_FILE.exists():
+        try:
+            raw = PROFILE_FILE.read_text(encoding="utf-8").strip()
+            if raw:
+                return json.loads(raw)
+        except Exception:
+            pass
+    return {"configured": False}
 
 
 def run_cli(cli_args: list[str], timeout: int = 180) -> tuple[bool, str]:
@@ -72,7 +88,6 @@ def copy_file_to_clipboard_utf8(file_path: Path) -> bool:
     except Exception:
         return False
 
-    # macOS
     if sys.platform == "darwin" and shutil.which("pbcopy"):
         try:
             proc = subprocess.run(["pbcopy"], input=content, text=True, encoding="utf-8", timeout=10)
@@ -80,7 +95,6 @@ def copy_file_to_clipboard_utf8(file_path: Path) -> bool:
         except Exception:
             return False
 
-    # Linux (Wayland / X11)
     for cmd in (
         ["wl-copy"],
         ["xclip", "-selection", "clipboard"],
@@ -96,12 +110,41 @@ def copy_file_to_clipboard_utf8(file_path: Path) -> bool:
     return False
 
 
+def _build_rules_summary() -> str:
+    p = load_active_profile()
+    budget = p.get("budget_cny", 15000)
+    slots = p.get("slots", 3)
+    style_label = p.get("style_label", "稳健趋势型")
+    max_price = p.get("max_price_cny", 50)
+    sl = p.get("stop_loss_pct", 7)
+    tt = p.get("trailing_trigger_pct", 15)
+    td = p.get("trailing_drawdown_pct", 8)
+    ma_dev = p.get("max_ma20_dev", 8)
+    cd = p.get("cooldown_trading_days", 5)
+    ind_cap = p.get("industry_cap", 1)
+    ex_ind = "、".join(p.get("excluded_industries") or []) or "无"
+    pf_ind = "、".join(p.get("preferred_industries") or []) or "无"
+    fee = p.get("fee_config") if isinstance(p.get("fee_config"), dict) else {}
+    comm_min = fee.get("commission_min_cny", 5.0)
+    fee_str = "免五" if comm_min == 0 else f"单边最低{comm_min:g}元"
+
+    return (
+        f"我的专属策略档案（A股分析风控 v3.5）：\n"
+        f"- 资金与仓位：总预算 {budget:g} 元、基础 {slots} 仓、单股最高价 {max_price:g} 元、同行业最多 {ind_cap} 只。\n"
+        f"- 策略风格：{style_label}（排除行业：{ex_ind}；偏好行业：{pf_ind}）。\n"
+        f"- 沪深300三档红黄绿灯：绿灯(>=MA20)按基础仓位；黄灯(<MA20但守住MA60且MA20未下行)减半防守；红灯按个人风格防守/空仓。\n"
+        f"- 防追高与风险红线：偏离MA20超过 {ma_dev:g}% 或次日高开超 3% 一律不追；扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。\n"
+        f"- 离场与费用：-{sl:g}%硬止损 > 移动止盈(最高浮盈>={tt:g}%且回撤>={td:g}%) > 策略离场信号；止损后 {cd} 个交易日冷静期；佣金口径：{fee_str}。\n"
+        f"- 输出要求：请用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。若你支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+    )
+
+
 def build_prompt(task_label: str, json_text: str) -> str:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return (
-        f"请你作为我的 A 股小资金稳健分析助手，基于以下本地脚本刚刚抓取的真实数据（{ts}），"
+        f"请你作为我的 A 股专属分析助手，基于以下本地脚本刚刚抓取的真实数据（{ts}），"
         f"完成【{task_label}】。\n\n"
-        f"{RULES_SUMMARY}\n\n"
+        f"{_build_rules_summary()}\n\n"
         f"以下是本地脚本输出的实时 JSON 数据：\n"
         f"```json\n{json_text}\n```\n"
     )
@@ -136,20 +179,26 @@ def do_market(no_clipboard: bool = False) -> int:
     return 0
 
 
-def do_scan(budget: float, slots: int, max_price: float, top_n: int = 350, no_clipboard: bool = False) -> int:
-    print(f"正在扫描主板前 {top_n} 只流动性股票（预算 {budget:.0f} 元 / {slots} 仓 / 最高价 {max_price:.0f} 元）...")
-    ok, data = run_cli([
-        "scan",
-        "--top-n", str(top_n),
-        "--budget", str(budget),
-        "--slots", str(slots),
-        "--max-price", str(max_price),
-        "--max-ma20-dev", "8",
-    ], timeout=240)
+def do_scan(
+    budget: float | None = None,
+    slots: int | None = None,
+    max_price: float | None = None,
+    top_n: int = 350,
+    no_clipboard: bool = False,
+) -> int:
+    cli_args = ["scan", "--top-n", str(top_n)]
+    if budget is not None:
+        cli_args += ["--budget", str(budget)]
+    if slots is not None:
+        cli_args += ["--slots", str(slots)]
+    if max_price is not None:
+        cli_args += ["--max-price", str(max_price)]
+    print(f"正在按你的专属策略档案扫描主板前 {top_n} 只流动性股票...")
+    ok, data = run_cli(cli_args, timeout=240)
     if not ok:
         print(f"[失败] {data}")
         return 1
-    save_and_notify("scan", "小资金稳健候选股扫描与分析", data, no_clipboard=no_clipboard)
+    save_and_notify("scan", "个人专属策略候选股扫描与分析", data, no_clipboard=no_clipboard)
     return 0
 
 
@@ -175,7 +224,7 @@ def do_log_review(no_clipboard: bool = False) -> int:
 
 
 def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) -> float:
-    cleaned = raw.strip().replace(",", "").rstrip("元万").strip()
+    cleaned = raw.strip().replace(",", "").rstrip("元万%").strip()
     if not cleaned:
         return default
     try:
@@ -189,7 +238,7 @@ def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) ->
 
 
 def _parse_int(raw: str, default: int, label: str, min_val: int = 1) -> int:
-    cleaned = raw.strip().rstrip("手仓只").strip()
+    cleaned = raw.strip().rstrip("手仓只天").strip()
     if not cleaned:
         return default
     try:
@@ -202,18 +251,81 @@ def _parse_int(raw: str, default: int, label: str, min_val: int = 1) -> int:
         return default
 
 
+def run_profile_wizard() -> bool:
+    print("\n" + "=" * 58)
+    print(" 首次配置：定制你的专属 A 股策略档案（只需 1 分钟）")
+    print("=" * 58)
+    try:
+        b_raw = input("1) 可用总资金（元，直接回车默认 20000）：")
+        budget = _parse_float(b_raw, 20000.0, "总资金", min_val=1000.0)
+        auto_slots = 3 if budget <= 20000 else (4 if budget <= 60000 else (5 if budget <= 200000 else 6))
+        s_raw = input(f"2) 期望分仓数（直接回车按资金建议 {auto_slots} 仓）：")
+        slots = _parse_int(s_raw, auto_slots, "分仓数", min_val=1)
+
+        print("3) 请选择你的策略风格：")
+        for idx, _, label, desc in STYLE_MENU:
+            print(f"   [{idx}] {label} - {desc}")
+        st_raw = input("请输入风格序号（直接回车默认 2 稳健趋势型）：").strip()
+        style_map = {idx: key for idx, key, _, _ in STYLE_MENU}
+        style_key = style_map.get(st_raw, "balanced")
+
+        auto_max_price = round(min(300.0, max(20.0, (budget / max(1, slots)) / 100.0)), 0)
+        p_raw = input(f"4) 单股最高股价上限（元，直接回车按仓位建议 {auto_max_price:g} 元）：")
+        max_price = _parse_float(p_raw, float(auto_max_price), "最高股价", min_val=5.0)
+
+        sl_raw = input("5) 可接受的单笔最大止损%（直接回车按所选风格默认）：").strip()
+        ex_raw = input("6) 想排除的行业（逗号分隔，如 银行,地产；无则直接回车）：").strip()
+        pf_raw = input("7) 偏好的行业（逗号分隔，如 电子,医药；无则直接回车）：").strip()
+        m5_raw = input("8) 你的券商账户是否免五？（y=是，直接回车=否，默认单边最低5元）：").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消策略配置。")
+        return False
+
+    cli_args = [
+        "profile-set",
+        "--budget", str(budget),
+        "--slots", str(slots),
+        "--style", style_key,
+        "--max-price", str(max_price),
+        "--exclude-industries", ex_raw,
+        "--prefer-industries", pf_raw,
+        "--commission-min", "0" if m5_raw in ("y", "yes", "是", "1") else "5",
+    ]
+    if sl_raw:
+        sl_val = _parse_float(sl_raw, 7.0, "止损%", min_val=1.0)
+        cli_args += ["--stop-loss-pct", str(sl_val)]
+
+    ok, out = run_cli(cli_args)
+    if ok:
+        print("\n[已保存] 你的专属策略档案已写入 config/user_profile.json！之后随时选 [7] 可修改。\n")
+        return True
+    print(f"\n[保存失败] {out}\n")
+    return False
+
+
 def run_interactive() -> int:
+    prof = load_active_profile()
+    if not prof.get("configured"):
+        run_profile_wizard()
+
     while True:
-        print("\n" + "=" * 56)
-        print(" A股小资金分析助手 (v3.4) - 通用 AI 模式")
-        print(" 适配：Kimi / DeepSeek / 豆包 / 通义千问 / ChatGPT / Gemini")
-        print("=" * 56)
+        prof = load_active_profile()
+        summary = (
+            f"{prof.get('budget_cny', 15000):g}元 / {prof.get('slots', 3)}仓 / "
+            f"{prof.get('style_label', '未配置')} / 止损-{prof.get('stop_loss_pct', 7):g}%"
+            if prof.get("configured") else "未配置（建议先选 [7] 设置）"
+        )
+        print("\n" + "=" * 58)
+        print(" A股专属分析助手 (v3.5) - 通用 AI 模式")
+        print(f" 当前档案：{summary}")
+        print("=" * 58)
         print(" [1] 查看今日大盘红黄绿灯与热门板块（生成提示词）")
-        print(" [2] 扫描今日小资金稳健候选股（生成提示词）")
+        print(" [2] 按我的专属策略扫描候选股（生成提示词）")
         print(" [3] 诊断排雷单只股票（输入6位代码，生成提示词）")
         print(" [4] 复盘我的模拟观察账本（生成提示词）")
         print(" [5] 添加股票到模拟观察账本（直接写入本地）")
         print(" [6] 平仓结清模拟观察账本中的股票（直接更新本地）")
+        print(" [7] 查看 / 重新配置我的专属策略档案")
         print(" [0] 退出")
         try:
             choice = input("\n请输入序号并回车：").strip()
@@ -226,17 +338,7 @@ def run_interactive() -> int:
         if choice == "1":
             do_market()
         elif choice == "2":
-            try:
-                b_str = input("总预算（元，默认 15000，直接回车使用默认）：")
-                s_str = input("基础仓位数（默认 3，直接回车使用默认）：")
-                p_str = input("单股最高价（元，默认 50，直接回车使用默认）：")
-            except (KeyboardInterrupt, EOFError):
-                print("\n已取消。")
-                continue
-            budget = _parse_float(b_str, 15000.0, "总预算")
-            slots = _parse_int(s_str, 3, "基础仓位数")
-            max_price = _parse_float(p_str, 50.0, "单股最高价")
-            do_scan(budget, slots, max_price)
+            do_scan()
         elif choice == "3":
             try:
                 code = input("请输入 6 位 A 股代码（如 000001）：").strip()
@@ -270,22 +372,24 @@ def run_interactive() -> int:
             if code:
                 ok, out = run_cli(["log-close", "--code", code, "--note", note])
                 print(out if ok else f"[失败] {out}")
+        elif choice == "7":
+            run_profile_wizard()
         else:
-            print("无效选项，请输入 0~6。")
+            print("无效选项，请输入 0~7。")
 
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="通用 AI 提示词导出工具（支持 Kimi / DeepSeek / 任意 AI）")
-    parser.add_argument("--interactive", action="store_true", help="启动交互式中文菜单")
+    parser = argparse.ArgumentParser(description="通用 AI 提示词导出工具 v3.5（支持 Kimi / DeepSeek / 任意 AI）")
+    parser.add_argument("--interactive", action="store_true", help="启动交互式中文菜单（首次运行自动引导定制专属策略）")
     parser.add_argument("--no-clipboard", action="store_true", help="仅保存 txt 文件，不写入剪贴板")
     sub = parser.add_subparsers(dest="cmd")
 
     sub.add_parser("market", help="导出大盘红黄绿灯分析提示词")
-    p_scan = sub.add_parser("scan", help="导出选股扫描分析提示词")
-    p_scan.add_argument("--budget", type=float, default=15000.0)
-    p_scan.add_argument("--slots", type=int, default=3)
-    p_scan.add_argument("--max-price", type=float, default=50.0)
+    p_scan = sub.add_parser("scan", help="导出选股扫描分析提示词（默认继承个人策略档案）")
+    p_scan.add_argument("--budget", type=float, default=None)
+    p_scan.add_argument("--slots", type=int, default=None)
+    p_scan.add_argument("--max-price", type=float, default=None)
     p_scan.add_argument("--top-n", type=int, default=350)
 
     p_diag = sub.add_parser("diagnose", help="导出单股诊断排雷提示词")

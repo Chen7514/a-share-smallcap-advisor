@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Standard MCP (Model Context Protocol) stdio server for A-Share Assistant v3.4.
+Standard MCP (Model Context Protocol) stdio server for A-Share Assistant v3.5.
 Zero third-party dependencies (uses Python stdlib only).
+Exposes 8 tools including personalized strategy profile management (`ashare_profile_get` / `ashare_profile_set`).
 Compatible with Cherry Studio, Cursor, Trae, Windsurf, Claude Desktop, Cline, Kimi Code, etc.
 """
 from __future__ import annotations
@@ -17,10 +18,51 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 CLI_PATH = Path(__file__).resolve().parent / "assistant_cli.py"
 PYTHON_EXE = Path(sys.executable)
 
+STYLE_ENUM = ["conservative", "balanced", "oversold", "momentum", "rotation", "leader"]
+
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "ashare_profile_get",
+        "description": "读取当前用户的专属策略档案（config/user_profile.json）。若 configured=false，请先按返回的 onboarding_questions 询问用户并调用 ashare_profile_set 保存专属策略。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ashare_profile_set",
+        "description": "保存用户的专属策略档案（可用资金、分仓数、6种风险风格之一、股价上限、止损止盈、行业排除/偏好、券商佣金等）。后续 market/scan/log-* 自动按此档案运行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "budget": {"type": "number", "description": "可用总资金（人民币）"},
+                "slots": {"type": "integer", "description": "期望分仓数（省略则按资金自动建议）"},
+                "style": {
+                    "type": "string",
+                    "enum": STYLE_ENUM,
+                    "description": "策略风格：conservative保守低波 / balanced稳健趋势 / oversold超跌低吸 / momentum波段动量 / rotation强势轮动 / leader激进龙头",
+                },
+                "max_price": {"type": "number", "description": "单股最高股价上限（元）"},
+                "stop_loss_pct": {"type": "number", "description": "硬止损百分比（如 5 / 7 / 8）"},
+                "trailing_trigger_pct": {"type": "number", "description": "移动止盈触发浮盈百分比"},
+                "trailing_drawdown_pct": {"type": "number", "description": "移动止盈从高点回撤百分比"},
+                "cooldown_days": {"type": "integer", "description": "止损后冷静期交易日数"},
+                "max_ma20_dev": {"type": "number", "description": "偏离 MA20 防追高上限百分比"},
+                "max_20d_gain": {"type": "number", "description": "近 20 日涨幅预警上限百分比"},
+                "industry_cap": {"type": "integer", "description": "同行业最多入选只数"},
+                "exclude_industries": {"type": "string", "description": "排除行业，逗号分隔（如 银行,地产）"},
+                "prefer_industries": {"type": "string", "description": "偏好行业，逗号分隔（如 电子,医药）"},
+                "commission_rate": {"type": "number", "description": "单边佣金率（如 0.00025）"},
+                "commission_min": {"type": "number", "description": "单边最低佣金（免五填 0）"},
+                "respect_regime": {"type": "boolean", "description": "是否按沪深300红黄绿灯动态控仓"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "ashare_market",
-        "description": "获取今日 A 股沪深300 三档红黄绿灯（绿灯最多3仓/黄灯最多1仓/红灯0仓）、四大指数实时快照与热门板块。",
+        "description": "获取今日 A 股沪深300 三档红黄绿灯（按用户自己的仓位与风格动态计算）、四大指数实时快照与热门板块。",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -29,18 +71,22 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ashare_scan",
-        "description": "按小资金稳健趋势策略扫描主板高流动性股票，自动应用三档红黄绿灯、同行业限1只、防追高(MA20偏离<=8%)，输出严格买点池/降级观察池/临近买点池。",
+        "description": "按用户专属策略档案扫描主板高流动性股票（所有参数均可留空继承个人档案，或临时传参覆盖）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "top_n": {"type": "integer", "description": "初筛主板流动性前 N 只（默认 350）", "default": 350},
-                "budget": {"type": "number", "description": "总预算（人民币，默认 15000）", "default": 15000},
-                "slots": {"type": "integer", "description": "基础分仓数（默认 3）", "default": 3},
-                "max_price": {"type": "number", "description": "单股最高股价（默认 50 元）", "default": 50},
-                "max_ma20_dev": {"type": "number", "description": "严格买点允许偏离 MA20 的最大百分比（默认 8.0）", "default": 8.0},
+                "style": {"type": "string", "enum": STYLE_ENUM, "description": "临时覆盖策略风格"},
+                "budget": {"type": "number", "description": "临时覆盖总预算（人民币）"},
+                "slots": {"type": "integer", "description": "临时覆盖基础分仓数"},
+                "max_price": {"type": "number", "description": "临时覆盖单股最高股价"},
+                "max_ma20_dev": {"type": "number", "description": "临时覆盖偏离 MA20 上限百分比"},
                 "max_buys": {"type": "integer", "description": "严格买点池最多返回只数（默认 5）", "default": 5},
-                "max_20d_gain": {"type": "number", "description": "近 20 日防追高涨幅阈值（默认 40.0）", "default": 40.0},
-                "respect_regime": {"type": "boolean", "description": "是否按沪深300红黄绿灯自动收紧仓位（默认 true）", "default": True},
+                "max_20d_gain": {"type": "number", "description": "临时覆盖近 20 日防追高涨幅阈值"},
+                "industry_cap": {"type": "integer", "description": "临时覆盖同行业最多入选只数"},
+                "exclude_industries": {"type": "string", "description": "临时覆盖排除行业（逗号分隔）"},
+                "prefer_industries": {"type": "string", "description": "临时覆盖偏好行业（逗号分隔）"},
+                "respect_regime": {"type": "boolean", "description": "是否按沪深300红黄绿灯自动收紧仓位"},
             },
             "additionalProperties": False,
         },
@@ -60,7 +106,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ashare_log_add",
-        "description": "将一只股票加入本地模拟观察账本（未填止损价时默认按买入价 -7% 设置，并自动检查 5 个交易日止损冷静期）。",
+        "description": "将一只股票加入本地模拟观察账本（止损比例与冷静期自动按用户策略档案计算）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -68,7 +114,7 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "description": "股票名称"},
                 "price": {"type": "number", "description": "买入/观察参考价（可选，留空自动抓最新价）"},
                 "lots": {"type": "integer", "description": "手数（默认 1）", "default": 1},
-                "stop_loss": {"type": "number", "description": "参考止损价（可选，默认 -7%）"},
+                "stop_loss": {"type": "number", "description": "参考止损价（可选，默认按个人档案止损%）"},
                 "target_price": {"type": "number", "description": "目标止盈价（可选）"},
                 "reason": {"type": "string", "description": "加入观察池的简短理由", "default": ""},
             },
@@ -78,7 +124,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ashare_log_review",
-        "description": "复盘本地模拟观察账本，计算毛收益与扣费后净收益，并按优先级给出 -7% 硬止损、移动止盈与策略离场信号。",
+        "description": "复盘本地模拟观察账本，按用户专属手续费、止损止盈与策略离场信号核算毛收益与扣费净收益。",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -130,6 +176,37 @@ def run_cli(cli_args: list[str], timeout: int = 180) -> tuple[bool, str]:
 
 
 def dispatch_tool(name: str, args: dict[str, Any]) -> tuple[bool, str]:
+    if name == "ashare_profile_get":
+        return run_cli(["profile-show"])
+
+    if name == "ashare_profile_set":
+        cli_args = ["profile-set"]
+        mapping = [
+            ("budget", "--budget", float),
+            ("slots", "--slots", int),
+            ("style", "--style", str),
+            ("max_price", "--max-price", float),
+            ("stop_loss_pct", "--stop-loss-pct", float),
+            ("trailing_trigger_pct", "--trailing-trigger-pct", float),
+            ("trailing_drawdown_pct", "--trailing-drawdown-pct", float),
+            ("cooldown_days", "--cooldown-days", int),
+            ("max_ma20_dev", "--max-ma20-dev", float),
+            ("max_20d_gain", "--max-20d-gain", float),
+            ("industry_cap", "--industry-cap", int),
+            ("exclude_industries", "--exclude-industries", str),
+            ("prefer_industries", "--prefer-industries", str),
+            ("commission_rate", "--commission-rate", float),
+            ("commission_min", "--commission-min", float),
+        ]
+        for key, flag, caster in mapping:
+            if args.get(key) is not None:
+                cli_args += [flag, str(caster(args[key]))]
+        if args.get("respect_regime") is True:
+            cli_args.append("--respect-regime")
+        elif args.get("respect_regime") is False:
+            cli_args.append("--no-regime")
+        return run_cli(cli_args)
+
     if name == "ashare_market":
         return run_cli(["market"])
 
@@ -137,6 +214,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> tuple[bool, str]:
         cli_args = ["scan"]
         if args.get("top_n") is not None:
             cli_args += ["--top-n", str(int(args["top_n"]))]
+        if args.get("style") is not None:
+            cli_args += ["--style", str(args["style"])]
         if args.get("budget") is not None:
             cli_args += ["--budget", str(float(args["budget"]))]
         if args.get("slots") is not None:
@@ -149,6 +228,12 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> tuple[bool, str]:
             cli_args += ["--max-buys", str(int(args["max_buys"]))]
         if args.get("max_20d_gain") is not None:
             cli_args += ["--max-20d-gain", str(float(args["max_20d_gain"]))]
+        if args.get("industry_cap") is not None:
+            cli_args += ["--industry-cap", str(int(args["industry_cap"]))]
+        if args.get("exclude_industries") is not None:
+            cli_args += ["--exclude-industries", str(args["exclude_industries"])]
+        if args.get("prefer_industries") is not None:
+            cli_args += ["--prefer-industries", str(args["prefer_industries"])]
         if args.get("respect_regime") is False:
             cli_args += ["--no-regime"]
         return run_cli(cli_args, timeout=240)
@@ -212,7 +297,6 @@ def handle_message(msg: dict[str, Any]) -> None:
     method = msg.get("method")
     msg_id = msg.get("id")
 
-    # Notifications have no id; silently ignore
     if msg_id is None:
         return
 
@@ -227,7 +311,7 @@ def handle_message(msg: dict[str, Any]) -> None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "a-share-assistant",
-                    "version": "3.4.0",
+                    "version": "3.5.0",
                 },
             },
         })

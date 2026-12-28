@@ -1,6 +1,6 @@
 # a-share-smallcap-advisor
 
-**AI-agnostic China A-share stock analysis toolkit & zero-dependency MCP server (`v3.4`)**
+**AI-agnostic China A-share stock analysis toolkit & zero-dependency MCP server (`v3.5`)**
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
@@ -60,14 +60,16 @@ docker run -i --rm a-share-smallcap-advisor
 
 ---
 
-## Exposed MCP Tools (6)
+## Exposed MCP Tools (8)
 
 | Tool | Description |
 | :--- | :--- |
-| `ashare_market` | HS300 3-tier market regime light (Green/Yellow/Red), major index snapshots, and hot sectors |
-| `ashare_scan` | Mainboard liquidity screener with anti-chasing cap (`MA20 <= 8%`) and max 1 stock per sector |
+| `ashare_profile_get` | Read the user's personalized strategy profile (`config/user_profile.json`) or return onboarding questions & 6 strategy styles |
+| `ashare_profile_set` | Save custom budget, slots, style (`conservative`/`balanced`/`oversold`/`momentum`/`rotation`/`leader`), max price, stop-loss, industry filters & fees |
+| `ashare_market` | HS300 3-tier market regime light scaled to the user's own slots & style, major index snapshots, and hot sectors |
+| `ashare_scan` | Mainboard liquidity screener running the user's chosen strategy, anti-chasing cap, and industry exclusions/preferences |
 | `ashare_diagnose` | Single-stock 4-quarter financials with red-flag checks, 10d technicals, 90d unlocks & holder changes |
-| `ashare_log_add` | Add a stock to the local paper-trading journal (default `-7%` stop-loss + 5-trading-day cooldown check) |
+| `ashare_log_add` | Add a stock to the local paper-trading journal (stop-loss % and cooldown follow the user's profile) |
 | `ashare_log_review` | Review gross & fee-adjusted net returns, trailing take-profit, and stop-loss / exit alerts |
 | `ashare_log_close` | Close a paper-trading record and archive realized P&L |
 

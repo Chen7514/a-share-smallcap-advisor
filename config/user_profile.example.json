@@ -1,0 +1,23 @@
+{
+  "configured": false,
+  "budget_cny": 15000.0,
+  "slots": 3,
+  "style": "balanced",
+  "max_price_cny": 50.0,
+  "stop_loss_pct": 7.0,
+  "trailing_trigger_pct": 15.0,
+  "trailing_drawdown_pct": 8.0,
+  "cooldown_trading_days": 5,
+  "max_ma20_dev": 8.0,
+  "max_20d_gain": 40.0,
+  "industry_cap": 1,
+  "excluded_industries": [],
+  "preferred_industries": [],
+  "respect_regime": true,
+  "fee_config": {
+    "commission_rate": 0.00025,
+    "commission_min_cny": 5.0,
+    "transfer_fee_rate": 0.00001,
+    "stamp_duty_rate": 0.0005
+  }
+}
