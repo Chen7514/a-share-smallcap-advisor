@@ -120,7 +120,10 @@ jobs:
           )
           lines = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
           assert len(lines) == 7, f"Expected 7 responses, got {len(lines)}"
-          assert len(lines[1]["result"]["tools"]) == 8
+          assert lines[0]["result"].get("instructions"), "Server instructions missing from initialize response"
+          tools = lines[1]["result"]["tools"]
+          assert len(tools) == 8
+          assert all(isinstance(t.get("annotations", {}).get("readOnlyHint"), bool) for t in tools), "Missing readOnlyHint annotations"
           assert lines[2]["result"]["resources"] == []
           assert lines[3]["result"]["prompts"] == []
           assert lines[4]["result"]["isError"] is False
