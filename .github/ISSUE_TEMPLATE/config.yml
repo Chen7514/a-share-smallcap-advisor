@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions (Q&A & Ideas)
+    url: https://github.com/Chen7514/a-share-smallcap-advisor/discussions
+    about: Ask usage questions or share personalized strategy setups.
+  - name: Glama MCP Directory
+    url: https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor
+    about: Browse MCP tool schemas, quality score, and Inspector.

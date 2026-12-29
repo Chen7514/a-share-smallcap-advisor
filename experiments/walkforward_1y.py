@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Strict Zero-Lookahead 1-Year Walk-Forward Backtest (v2 vs v3 Real-World Logic)
+Strict Zero-Lookahead 1-Year Walk-Forward Backtest (v2 vs v3 Real-World Logic, v3.6)
 Compares:
 - v2 (guarded): Monthly entry (4 slots) + Daily stop-loss(-7%) / trailing profit / 1-day strategy exit
 - v3 (real-world logic):
-    1. Industry cap = 1 (no sector crowding, e.g., never buying 4 banks at once)
+    1. Industry cap = 1 (multi-source sector fallback via assistant_cli.fetch_names_with_meta)
     2. Market regime filter (HS300 < MA20 -> defensive half slots = 2; HS300 >= MA20 -> 4 slots)
     3. 2-day confirmation for ordinary strategy exit (reduces whipsaw & min-5-CNY fee drag;
        hard -7% stop-loss and trailing take-profit remain immediate!)
@@ -15,19 +15,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PYTHON_EXE = Path(sys.executable)
-DATA_DIR = BASE_DIR / "repos" / "a-share-skill" / "a-share-data"
+SCRIPTS_DIR = BASE_DIR / "scripts"
 STRATEGY_SCRIPTS = BASE_DIR / "repos" / "a-share-skill" / "a-share-strategy-mainboard-multi-swing-defensive" / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(STRATEGY_SCRIPTS))
 
 import pandas as pd
+from assistant_cli import fetch_names_with_meta
 from paper_trading.market_data import MarketDataProvider
 from strategy_lab import strategy_params
 from strategy_lab.strategies import trend_pullback
@@ -38,6 +39,16 @@ MAX_PRICE = 80.0
 MAX_20D_GAIN = 40.0
 TOP_N = 150
 
+_THREAD_LOCAL = threading.local()
+
+
+def _get_provider() -> MarketDataProvider:
+    prov = getattr(_THREAD_LOCAL, "provider", None)
+    if prov is None:
+        prov = MarketDataProvider()
+        _THREAD_LOCAL.provider = prov
+    return prov
+
 
 def buy_fee(amount: float) -> float:
     return max(5.0, amount * 0.00025)
@@ -47,28 +58,15 @@ def sell_fee(amount: float) -> float:
     return max(5.0, amount * 0.00025) + amount * 0.0005
 
 
-def fetch_industries(codes: list[str]) -> dict[str, str]:
-    try:
-        proc = subprocess.run(
-            [str(PYTHON_EXE), str(DATA_DIR / "scripts" / "fetch_sector_info.py")] + codes + ["--no-concepts", "--json"],
-            cwd=str(DATA_DIR),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-        )
-        if proc.returncode == 0:
-            data = json.loads(proc.stdout)
-            return {str(r.get("code", "")).zfill(6): (r.get("industry") or "未知") for r in data.get("data", [])}
-    except Exception:
-        pass
-    return {}
+def _last_bar_before(df: pd.DataFrame, dt: str):
+    past = df.loc[:dt]
+    past = past[past.index < dt]
+    return past.iloc[-1] if not past.empty else None
 
 
-def fetch_stock_panel(provider: MarketDataProvider, code: str):
+def fetch_stock_panel(code: str, hist_count: int):
     try:
-        df = provider.get_history(code, count=320)
+        df = _get_provider().get_history(code, count=hist_count)
         if df is None or len(df) < 80:
             return code, None
         df = df.copy()
@@ -107,15 +105,15 @@ def run_simulation(
         if is_month_start:
             seen_months.add(ym)
 
-        # 1. Daily SELLS (strictly causal: yesterday's close -> today's open)
+        # 1. Daily SELLS (strictly causal: latest bar < dt -> today's open)
         to_sell = []
         for code, pos in list(holdings.items()):
             df = panel[code]
-            if prev_dt not in df.index or dt not in df.index:
+            if dt not in df.index or pos["buy_date"] >= dt:
                 continue
-            if pos["buy_date"] >= dt:
+            prev_bar = df.loc[prev_dt] if prev_dt in df.index else _last_bar_before(df, dt)
+            if prev_bar is None:
                 continue
-            prev_bar = df.loc[prev_dt]
             prev_close = float(prev_bar["close"])
             prev_high = float(prev_bar["high"])
             pos["peak_price"] = max(pos["peak_price"], prev_high, prev_close)
@@ -182,13 +180,17 @@ def run_simulation(
                 candidates.append((score, code, px))
 
             candidates.sort(reverse=True)
-            mkt_val = sum(
-                float(panel[c].loc[dt]["open"]) * 100 * p["lots"]
-                for c, p in holdings.items()
-                if dt in panel[c].index
-            )
+            # Mark suspended holdings at last known close instead of 0
+            mkt_val = 0.0
+            for c, p in holdings.items():
+                cdf = panel[c]
+                if dt in cdf.index:
+                    px_now = float(cdf.loc[dt]["open"])
+                else:
+                    past = cdf.loc[:dt]
+                    px_now = float(past.iloc[-1]["close"]) if not past.empty else p["buy_price"]
+                mkt_val += px_now * 100 * p["lots"]
             total_eq = cash + mkt_val
-            # Equal-weight slot size always stays total_eq / MAX_SLOTS (25% per stock, so 2 slots = 50% defensive position!)
             target_per_slot = total_eq / MAX_SLOTS
 
             used_industries = {industry_map.get(c, "未知") for c in holdings}
@@ -197,7 +199,7 @@ def run_simulation(
                     break
                 ind = industry_map.get(code, "未知")
                 if version == "v3" and ind != "未知" and ind in used_industries:
-                    continue  # Industry cap = 1
+                    continue
 
                 buy_px = float(panel[code].loc[dt]["open"])
                 one_lot = buy_px * 100.0
@@ -265,6 +267,15 @@ def run_simulation(
     }
 
 
+def _history_count_for(start_date: str) -> int:
+    try:
+        dt = datetime.strptime(start_date[:10], "%Y-%m-%d").date()
+        elapsed = max(1, (datetime.now().date() - dt).days)
+        return max(320, int(elapsed * 0.78) + 80)
+    except ValueError:
+        return 320
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     default_start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
@@ -273,21 +284,22 @@ def main():
     parser.add_argument("--top-n", type=int, default=TOP_N, help=f"主板流动性初筛数量（默认 {TOP_N}）")
     args = parser.parse_args()
 
-    provider = MarketDataProvider()
+    hist_count = _history_count_for(args.start_date)
+    provider = _get_provider()
     universe = provider.get_mainboard_universe(as_of=None, top_n=args.top_n)
-    industry_map = fetch_industries(universe)
+    info_map, sector_meta = fetch_names_with_meta(universe)
+    industry_map = {c: (info_map.get(c, {}).get("industry") or "未知") for c in universe}
+    known_ind = sum(1 for v in industry_map.values() if v != "未知")
 
     panel: dict[str, pd.DataFrame] = {}
     with ThreadPoolExecutor(max_workers=12) as pool:
-        futs = [pool.submit(fetch_stock_panel, provider, c) for c in universe]
+        futs = [pool.submit(fetch_stock_panel, c, hist_count) for c in universe]
         for f in as_completed(futs):
             code, df = f.result()
             if df is not None and not df.empty:
                 panel[code] = df
 
-    # HS300 MA20 regime (strictly causal)
-    hs300_df = provider.get_history("sh000300", count=320)
-    hs300_df = hs300_df.copy()
+    hs300_df = provider.get_history("sh000300", count=hist_count).copy()
     hs300_df["date"] = pd.to_datetime(hs300_df["time"]).dt.strftime("%Y-%m-%d")
     hs300_df = hs300_df.sort_values("date").reset_index(drop=True)
     hs300_df["ma20"] = hs300_df["close"].rolling(20).mean()
@@ -297,11 +309,23 @@ def main():
         if pd.notna(row["ma20"])
     }
 
-    sh_df = provider.get_history("sh000001", count=300)
+    sh_df = provider.get_history("sh000001", count=hist_count).copy()
     sh_df["date"] = pd.to_datetime(sh_df["time"]).dt.strftime("%Y-%m-%d")
-    master_dates = sh_df[sh_df["date"] >= args.start_date].sort_values("date")["date"].tolist()
+    sh_win = sh_df[sh_df["date"] >= args.start_date].sort_values("date")
+    master_dates = sh_win["date"].tolist()
     if not master_dates:
         raise SystemExit(f"No trading dates found on or after {args.start_date}")
+
+    benchmarks = {}
+    for label, bdf in [("上证指数(sh000001)", sh_win), ("沪深300(sh000300)", hs300_df[hs300_df["date"] >= master_dates[0]])]:
+        if not bdf.empty:
+            c0 = float(bdf.iloc[0]["close"])
+            c1 = float(bdf.iloc[-1]["close"])
+            benchmarks[label] = {
+                "start_close": round(c0, 2),
+                "end_close": round(c1, 2),
+                "return_pct": round((c1 / c0 - 1.0) * 100.0, 2),
+            }
 
     r_v2 = run_simulation(panel, master_dates, hs300_above_ma20, industry_map, "v2")
     r_v3 = run_simulation(panel, master_dates, hs300_above_ma20, industry_map, "v3")
@@ -309,6 +333,10 @@ def main():
     print(json.dumps({
         "window": {"start": master_dates[0], "end": master_dates[-1], "days": len(master_dates)},
         "loaded_stocks": len(panel),
+        "industry_coverage": f"{known_ind}/{len(universe)}",
+        "sector_sources": sector_meta.get("sector_sources", []),
+        "caveat": "Universe uses current spot turnover ranking (survivorship bias applies).",
+        "benchmarks": benchmarks,
         "v2_baseline": r_v2,
         "v3_realworld_logic": r_v3,
     }, ensure_ascii=False, indent=2))

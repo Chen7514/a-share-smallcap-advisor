@@ -1,6 +1,6 @@
 # a-share-smallcap-advisor
 
-**Zero LLM API keys · More than raw data · Built-in personalized risk engine & paper-trading journal · Free web AIs + zero-dep stdio MCP (`v3.5`)**
+**Zero LLM API keys · More than raw data · Built-in personalized risk engine & paper-trading journal · Free web AIs + zero-dep stdio MCP (`v3.6`)**
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
@@ -34,7 +34,7 @@
 1. **No hallucinated stock prices or financials**: Local Python scripts fetch real quotes, the latest 4 quarters of financial statements, 90-day lockup expirations, and shareholder changes before handing data to any LLM.
 2. **Works with any AI**: Supports **clipboard copy-paste mode** (Kimi, DeepSeek, Doubao, Qwen, ChatGPT, Gemini), a **zero-dependency stdio MCP server** (Cherry Studio, Cursor, Trae, Windsurf, Claude Desktop, Cline, Kimi Code), and **standard `SKILL.md` / `AGENTS.md`**.
 3. **Zero paid API keys**: Relies purely on free public A-share data sources with built-in risk controls tailored for small-capital beginners.
-4. **Resilient multi-source industry lookup**: Falls back automatically from Eastmoney to Sina and CNINFO with a 30-day local cache so sector exclusions/preferences keep working even when a single upstream endpoint drops connections.
+4. **Resilient & tested (`v3.6`)**: Atomic JSON writes, strict zero-NaN JSON serialization, thread-safe parallel fetching, multi-source industry fallback (Eastmoney -> Sina -> CNINFO + 30d cache), full journal CRUD, and cross-platform CI (`ubuntu-latest` Python 3.10–3.12 + `windows-latest` 3.12).
 
 ### How Is This Different?
 
@@ -63,14 +63,19 @@ chmod +x setup.sh
 ```
 
 ### Docker (MCP stdio Server)
+Mount `config`, `journal`, and `cache` to persist your strategy profile, paper-trading journal, and industry cache:
 ```bash
 docker build -t a-share-smallcap-advisor .
-docker run -i --rm a-share-smallcap-advisor
+docker run -i --rm \
+  -v "$(pwd)/config:/app/config" \
+  -v "$(pwd)/journal:/app/journal" \
+  -v "$(pwd)/cache:/app/cache" \
+  a-share-smallcap-advisor
 ```
 
 ---
 
-## Exposed MCP Tools (8)
+## Exposed MCP Tools (10)
 
 | Tool | Description |
 | :--- | :--- |
@@ -82,13 +87,25 @@ docker run -i --rm a-share-smallcap-advisor
 | `ashare_log_add` | Add a stock to the local paper-trading journal (stop-loss % and cooldown follow the user's profile) |
 | `ashare_log_review` | Review gross & fee-adjusted net returns, trailing take-profit, and stop-loss / exit alerts |
 | `ashare_log_close` | Close a paper-trading record and archive realized P&L |
+| `ashare_log_update` | Update note, target price, or custom stop-loss on an existing journal entry |
+| `ashare_log_delete` | Delete a mistakenly added journal entry |
+
+---
+
+## Privacy
+
+Personal and host-specific files are excluded by `.gitignore`:
+- `config/user_profile.json`
+- `journal/observation_log.json`
+- `mcp_config.local.json`
+- `cache/`, `exports/`, `.venv/`
 
 ---
 
 ## Glama MCP Directory
 
 This server is listed on [Glama](https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor), where you can:
-- Browse all 8 exposed MCP tools and review its quality score
+- Browse all 10 exposed MCP tools and review its quality score
 - Test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
 
 <a href="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor">

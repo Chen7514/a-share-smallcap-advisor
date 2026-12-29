@@ -4,7 +4,7 @@ $env:PYTHONUTF8 = "1"
 
 $InstallDir = $PSScriptRoot
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host " A股小资金分析助手 (v3.5 · 通用 AI 个性化版) 一键安装" -ForegroundColor Cyan
+Write-Host " A股小资金分析助手 (v3.6 · 通用 AI 个性化版) 一键安装" -ForegroundColor Cyan
 Write-Host " 安装目录: $InstallDir" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host ""
@@ -18,10 +18,12 @@ foreach ($candidate in @(
     @{ cmd = "python3"; args = @() }
 )) {
     if (Get-Command $candidate.cmd -ErrorAction SilentlyContinue) {
+        $prevEap = $ErrorActionPreference
         try {
-            $verOut = & $candidate.cmd @($candidate.args) -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+            $ErrorActionPreference = "Continue"
+            $verOut = (& $candidate.cmd @($candidate.args) -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null | Out-String).Trim()
             if ($LASTEXITCODE -eq 0 -and $verOut) {
-                $parts = $verOut.Trim().Split(".")
+                $parts = $verOut.Split(".")
                 $major = [int]$parts[0]
                 $minor = [int]$parts[1]
                 if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 10)) {
@@ -31,7 +33,9 @@ foreach ($candidate in @(
                     break
                 }
             }
-        } catch { }
+        } catch { } finally {
+            $ErrorActionPreference = $prevEap
+        }
     }
 }
 
@@ -42,13 +46,13 @@ if (-not $pyCmd) {
     exit 1
 }
 
-# 2. Initialize journal file if absent
+# 2. Initialize config and journal file if absent
 $configDir = Join-Path $InstallDir "config"
 if (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
 $journalFile = Join-Path $InstallDir "journal\observation_log.json"
 if (-not (Test-Path $journalFile)) {
     New-Item -ItemType Directory -Path (Split-Path $journalFile -Parent) -Force | Out-Null
-    [IO.File]::WriteAllText($journalFile, "[]", [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($journalFile, "[]`n", [Text.UTF8Encoding]::new($false))
 }
 
 # 3. Create .venv if absent
@@ -67,9 +71,26 @@ if (-not (Test-Path $venvPy)) {
 # 4. Install dependencies (Tsinghua mirror first, fallback to PyPI)
 $reqFile = Join-Path $InstallDir "requirements.txt"
 Write-Host "[2/4] 正在安装依赖包（优先使用清华镜像源）..." -ForegroundColor Cyan
-& $venvPy -m pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple --quiet 2>$null
-& $venvPy -m pip install -r $reqFile -i https://pypi.tuna.tsinghua.edu.cn/simple
-if ($LASTEXITCODE -ne 0) {
+$prevEap = $ErrorActionPreference
+try {
+    $ErrorActionPreference = "Continue"
+    & $venvPy -m pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 15 --retries 2 --quiet 2>$null | Out-Null
+    $global:LASTEXITCODE = 0
+} catch {
+    $global:LASTEXITCODE = 0
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+
+$prevEap = $ErrorActionPreference
+try {
+    $ErrorActionPreference = "Continue"
+    & $venvPy -m pip install -r $reqFile -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 15 --retries 2
+    $installExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($installExit -ne 0) {
     Write-Host "[提示] 清华镜像安装失败，正在尝试官方 PyPI 源..." -ForegroundColor Yellow
     & $venvPy -m pip install -r $reqFile
     if ($LASTEXITCODE -ne 0) {
@@ -113,7 +134,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 6. Smoke tests
 Write-Host "[4/4] 正在运行依赖、CLI 与 MCP 自检 ..." -ForegroundColor Cyan
-& $venvPy -c "import MyTT, akshare, pandas, numpy" | Out-Null
+& $venvPy -c "import MyTT, akshare, pandas, numpy, requests, bs4, lxml" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "核心依赖（含 MyTT）导入自检失败。" }
 $cliPath = Join-Path $InstallDir "scripts\assistant_cli.py"
 & $venvPy $cliPath --help | Out-Null
@@ -123,7 +144,7 @@ if ($LASTEXITCODE -ne 0) { throw "CLI log-review 自检失败。" }
 
 $mcpTest = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' + "`n"
 $mcpOut = ($mcpTest | & $venvPy $mcpServerPath) -join "`n"
-if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch "ashare_profile_get")) {
+if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch "ashare_profile_get") -or ($mcpOut -notmatch "ashare_log_update") -or ($mcpOut -notmatch "ashare_log_delete")) {
     throw "MCP 服务自检失败。"
 }
 

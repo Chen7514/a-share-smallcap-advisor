@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Universal Copy-Paste Prompt Exporter for A-Share Assistant v3.5.
-Includes a first-run personalized onboarding wizard (`config/user_profile.json`) so every user
-runs their OWN capital, slot count, strategy style, stop-loss, industry filters, and broker fees.
+Universal Copy-Paste Prompt Exporter for A-Share Assistant v3.6.
+Includes a non-destructive onboarding wizard (`config/user_profile.json`),
+timeout-safe subprocess execution, strict NaN/Inf input validation,
+and full paper-trading journal CRUD (add / update / close / delete / review).
 Works with ANY AI (Kimi, DeepSeek, Doubao, Qwen, Yuanbao, ChatGPT, Claude, Gemini, etc.).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +22,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 CLI_PATH = Path(__file__).resolve().parent / "assistant_cli.py"
 PROFILE_FILE = BASE_DIR / "config" / "user_profile.json"
+JOURNAL_FILE = BASE_DIR / "journal" / "observation_log.json"
 EXPORTS_DIR = BASE_DIR / "exports"
 PYTHON_EXE = Path(sys.executable)
 
@@ -37,7 +41,8 @@ def load_active_profile() -> dict:
         try:
             raw = PROFILE_FILE.read_text(encoding="utf-8").strip()
             if raw:
-                return json.loads(raw)
+                data = json.loads(raw)
+                return data if isinstance(data, dict) else {"configured": False}
         except Exception:
             pass
     return {"configured": False}
@@ -47,21 +52,26 @@ def run_cli(cli_args: list[str], timeout: int = 180) -> tuple[bool, str]:
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    proc = subprocess.run(
-        [str(PYTHON_EXE), str(CLI_PATH)] + cli_args,
-        cwd=str(BASE_DIR),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
-    out = proc.stdout.strip()
-    err = proc.stderr.strip()
-    if proc.returncode == 0:
-        return True, out
-    return False, err or out or f"CLI 退出码 {proc.returncode}"
+    try:
+        proc = subprocess.run(
+            [str(PYTHON_EXE), str(CLI_PATH)] + cli_args,
+            cwd=str(BASE_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        out = proc.stdout.strip()
+        err = proc.stderr.strip()
+        if proc.returncode == 0:
+            return True, out
+        return False, out or err or f"CLI 退出码 {proc.returncode}"
+    except subprocess.TimeoutExpired:
+        return False, f"本地脚本执行超时（>{timeout}s），请稍后重试或检查网络。"
+    except OSError as exc:
+        return False, f"无法启动本地脚本：{exc}"
 
 
 def copy_file_to_clipboard_utf8(file_path: Path) -> bool:
@@ -120,22 +130,29 @@ def _build_rules_summary() -> str:
     tt = p.get("trailing_trigger_pct", 15)
     td = p.get("trailing_drawdown_pct", 8)
     ma_dev = p.get("max_ma20_dev", 8)
+    max_20d = p.get("max_20d_gain", 40)
     cd = p.get("cooldown_trading_days", 5)
     ind_cap = p.get("industry_cap", 1)
+    respect_regime = p.get("respect_regime", True)
     ex_ind = "、".join(p.get("excluded_industries") or []) or "无"
     pf_ind = "、".join(p.get("preferred_industries") or []) or "无"
     fee = p.get("fee_config") if isinstance(p.get("fee_config"), dict) else {}
     comm_min = fee.get("commission_min_cny", 5.0)
     fee_str = "免五" if comm_min == 0 else f"单边最低{comm_min:g}元"
+    regime_str = (
+        "启用（绿灯>=MA20按基础仓位；黄灯<MA20但守住MA60且MA20未下行减半防守；红灯按风格防守/空仓）"
+        if respect_regime
+        else "已关闭（不因大盘红黄绿灯自动收紧仓位）"
+    )
 
     return (
-        f"我的专属策略档案（A股分析风控 v3.5）：\n"
+        f"我的专属策略档案（A股分析风控 v3.6）：\n"
         f"- 资金与仓位：总预算 {budget:g} 元、基础 {slots} 仓、单股最高价 {max_price:g} 元、同行业最多 {ind_cap} 只。\n"
         f"- 策略风格：{style_label}（排除行业：{ex_ind}；偏好行业：{pf_ind}）。\n"
-        f"- 沪深300三档红黄绿灯：绿灯(>=MA20)按基础仓位；黄灯(<MA20但守住MA60且MA20未下行)减半防守；红灯按个人风格防守/空仓。\n"
-        f"- 防追高与风险红线：偏离MA20超过 {ma_dev:g}% 或次日高开超 3% 一律不追；扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。\n"
-        f"- 离场与费用：-{sl:g}%硬止损 > 移动止盈(最高浮盈>={tt:g}%且回撤>={td:g}%) > 策略离场信号；止损后 {cd} 个交易日冷静期；佣金口径：{fee_str}。\n"
-        f"- 输出要求：请用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。若你支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        f"- 沪深300三档红黄绿灯：{regime_str}。\n"
+        f"- 防追高与风险红线：偏离MA20超过 {ma_dev:g}%、近20日涨幅超 {max_20d:g}% 或次日高开超 3% 一律不追；扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。\n"
+        f"- 离场与费用：-{sl:g}%硬止损 > 移动止盈(最高浮盈>={tt:g}%且回撤>={td:g}%) > 到达目标价 > 策略离场信号；止损后 {cd} 个交易日冷静期；佣金口径：{fee_str}。\n"
+        f"- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（如 stale 快照或行业/新闻源降级，必须如实说明）；再用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。若支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
     )
 
 
@@ -153,7 +170,8 @@ def build_prompt(task_label: str, json_text: str) -> str:
 def save_and_notify(task_slug: str, task_label: str, json_text: str, no_clipboard: bool = False) -> Path:
     EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = EXPORTS_DIR / f"{task_slug}_{ts}.txt"
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", task_slug).strip("_") or "export"
+    out_path = EXPORTS_DIR / f"{safe_slug}_{ts}.txt"
     prompt = build_prompt(task_label, json_text)
     out_path.write_text(prompt, encoding="utf-8")
 
@@ -184,17 +202,26 @@ def do_scan(
     slots: int | None = None,
     max_price: float | None = None,
     top_n: int = 350,
+    style: str | None = None,
+    max_buys: int | None = None,
+    no_regime: bool = False,
     no_clipboard: bool = False,
 ) -> int:
-    cli_args = ["scan", "--top-n", str(top_n)]
+    cli_args = ["scan", f"--top-n={top_n}"]
     if budget is not None:
-        cli_args += ["--budget", str(budget)]
+        cli_args.append(f"--budget={budget}")
     if slots is not None:
-        cli_args += ["--slots", str(slots)]
+        cli_args.append(f"--slots={slots}")
     if max_price is not None:
-        cli_args += ["--max-price", str(max_price)]
+        cli_args.append(f"--max-price={max_price}")
+    if style is not None:
+        cli_args.append(f"--style={style}")
+    if max_buys is not None:
+        cli_args.append(f"--max-buys={max_buys}")
+    if no_regime:
+        cli_args.append("--no-regime")
     print(f"正在按你的专属策略档案扫描主板前 {top_n} 只流动性股票...")
-    ok, data = run_cli(cli_args, timeout=240)
+    ok, data = run_cli(cli_args, timeout=300)
     if not ok:
         print(f"[失败] {data}")
         return 1
@@ -202,21 +229,10 @@ def do_scan(
     return 0
 
 
-def _clean_code(code: str) -> str:
-    s = code.strip().lower()
-    for prefix in ("sh", "sz", "bj"):
-        if s.startswith(prefix) and len(s) > 6:
-            s = s[len(prefix):]
-    for suffix in (".sh", ".sz", ".bj"):
-        if s.endswith(suffix):
-            s = s[: -len(suffix)]
-    return s.strip().zfill(6)
-
-
 def do_diagnose(code: str, no_clipboard: bool = False) -> int:
     code = code.strip()
     print(f"正在抓取 {code} 的近4期财报、技术指标、解禁与增减持数据...")
-    ok, data = run_cli(["diagnose", code])
+    ok, data = run_cli(["diagnose", "--", code])
     if not ok:
         print(f"[失败] {data}")
         return 1
@@ -234,7 +250,7 @@ def do_log_review(no_clipboard: bool = False) -> int:
     return 0
 
 
-def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) -> float:
+def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01, max_val: float = 1e10) -> float:
     cleaned = raw.strip().replace(",", "").replace(" ", "")
     if not cleaned:
         return default
@@ -249,7 +265,7 @@ def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) ->
         return default
     try:
         val = float(cleaned) * multiplier
-        if val < min_val:
+        if not math.isfinite(val) or val < min_val or val > max_val:
             raise ValueError
         return val
     except ValueError:
@@ -257,13 +273,13 @@ def _parse_float(raw: str, default: float, label: str, min_val: float = 0.01) ->
         return default
 
 
-def _parse_int(raw: str, default: int, label: str, min_val: int = 1) -> int:
+def _parse_int(raw: str, default: int, label: str, min_val: int = 1, max_val: int = 100000) -> int:
     cleaned = raw.strip().rstrip("手仓只天").strip()
     if not cleaned:
         return default
     try:
         val = int(cleaned)
-        if val < min_val:
+        if val < min_val or val > max_val:
             raise ValueError
         return val
     except ValueError:
@@ -271,53 +287,91 @@ def _parse_int(raw: str, default: int, label: str, min_val: int = 1) -> int:
         return default
 
 
+def _list_watching_records() -> list[dict]:
+    if not JOURNAL_FILE.exists():
+        return []
+    try:
+        records = json.loads(JOURNAL_FILE.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            return []
+        return [r for r in records if isinstance(r, dict) and r.get("status") == "watching"]
+    except Exception:
+        return []
+
+
 def run_profile_wizard() -> bool:
+    cur = load_active_profile()
+    is_edit = bool(cur.get("configured"))
+    def_budget = float(cur.get("budget_cny", 20000.0))
+    def_style = cur.get("style", "balanced") if is_edit else "balanced"
+    def_ex = ",".join(cur.get("excluded_industries") or [])
+    def_pf = ",".join(cur.get("preferred_industries") or [])
+    cur_fee = cur.get("fee_config") if isinstance(cur.get("fee_config"), dict) else {}
+    def_comm_min = float(cur_fee.get("commission_min_cny", 5.0))
+    style_idx_map = {key: idx for idx, key, _, _ in STYLE_MENU}
+    def_style_idx = style_idx_map.get(def_style, "2")
+
     print("\n" + "=" * 58)
-    print(" 首次配置：定制你的专属 A 股策略档案（只需 1 分钟）")
+    print(" 定制 / 更新你的专属 A 股策略档案（直接回车保留当前值）")
     print("=" * 58)
     try:
-        b_raw = input("1) 可用总资金（元，直接回车默认 20000）：")
-        budget = _parse_float(b_raw, 20000.0, "总资金", min_val=1000.0)
-        auto_slots = 3 if budget <= 20000 else (4 if budget <= 60000 else (5 if budget <= 200000 else 6))
-        s_raw = input(f"2) 期望分仓数（直接回车按资金建议 {auto_slots} 仓）：")
-        slots = _parse_int(s_raw, auto_slots, "分仓数", min_val=1)
+        b_raw = input(f"1) 可用总资金（元，直接回车保留 {def_budget:g}）：")
+        budget = _parse_float(b_raw, def_budget, "总资金", min_val=1000.0, max_val=1e10)
+        auto_slots = int(cur.get("slots", 3)) if (is_edit and not b_raw.strip()) else (3 if budget <= 20000 else (4 if budget <= 60000 else (5 if budget <= 200000 else 6)))
+        s_raw = input(f"2) 期望分仓数（1-20，直接回车保留 {auto_slots} 仓）：")
+        slots = _parse_int(s_raw, auto_slots, "分仓数", min_val=1, max_val=20)
 
         print("3) 请选择你的策略风格：")
         for idx, _, label, desc in STYLE_MENU:
             print(f"   [{idx}] {label} - {desc}")
-        st_raw = input("请输入风格序号（直接回车默认 2 稳健趋势型）：").strip()
+        st_raw = input(f"请输入风格序号（直接回车保留 [{def_style_idx}]）：").strip()
         style_map = {idx: key for idx, key, _, _ in STYLE_MENU}
-        style_key = style_map.get(st_raw, "balanced")
+        style_key = style_map.get(st_raw, def_style)
 
-        auto_max_price = round(min(300.0, max(20.0, (budget / max(1, slots)) / 100.0)), 0)
-        p_raw = input(f"4) 单股最高股价上限（元，直接回车按仓位建议 {auto_max_price:g} 元）：")
-        max_price = _parse_float(p_raw, float(auto_max_price), "最高股价", min_val=5.0)
+        auto_max_price = float(cur.get("max_price_cny", 50.0)) if (is_edit and not b_raw.strip() and not s_raw.strip()) else round(min(300.0, max(20.0, (budget / max(1, slots)) / 100.0)), 0)
+        p_raw = input(f"4) 单股最高股价上限（元，直接回车保留 {auto_max_price:g} 元）：")
+        max_price = _parse_float(p_raw, auto_max_price, "最高股价", min_val=1.0, max_val=10000.0)
 
-        sl_raw = input("5) 可接受的单笔最大止损%（直接回车按所选风格默认）：").strip()
-        ex_raw = input("6) 想排除的行业（逗号分隔，如 银行,地产；无则直接回车）：").strip()
-        pf_raw = input("7) 偏好的行业（逗号分隔，如 电子,医药；无则直接回车）：").strip()
-        m5_raw = input("8) 你的券商账户是否免五？（y=是，直接回车=否，默认单边最低5元）：").strip().lower()
+        sl_hint = f"保留当前 {cur.get('stop_loss_pct', 7):g}%" if (is_edit and style_key == def_style) else "按所选风格默认"
+        sl_raw = input(f"5) 可接受的单笔最大止损%（直接回车{sl_hint}）：").strip()
+        ex_raw = input(f"6) 想排除的行业（逗号分隔；当前「{def_ex or '无'}」，回车保留，输入 - 清空）：").strip()
+        pf_raw = input(f"7) 偏好的行业（逗号分隔；当前「{def_pf or '无'}」，回车保留，输入 - 清空）：").strip()
+        m5_hint = "y" if def_comm_min == 0 else "n"
+        m5_raw = input(f"8) 你的券商账户是否免五？（y/n，直接回车保留 {m5_hint}）：").strip().lower()
     except (KeyboardInterrupt, EOFError):
         print("\n已取消策略配置。")
         return False
 
+    comm_min = def_comm_min
+    if m5_raw in ("y", "yes", "是", "1"):
+        comm_min = 0.0
+    elif m5_raw in ("n", "no", "否", "0"):
+        comm_min = 5.0
+
     cli_args = [
         "profile-set",
-        "--budget", str(budget),
-        "--slots", str(slots),
-        "--style", style_key,
-        "--max-price", str(max_price),
-        "--exclude-industries", ex_raw,
-        "--prefer-industries", pf_raw,
-        "--commission-min", "0" if m5_raw in ("y", "yes", "是", "1") else "5",
+        f"--budget={budget}",
+        f"--slots={slots}",
+        f"--style={style_key}",
+        f"--max-price={max_price}",
+        f"--commission-min={comm_min}",
     ]
+    if ex_raw == "-":
+        cli_args.append("--exclude-industries=")
+    elif ex_raw:
+        cli_args.append(f"--exclude-industries={ex_raw}")
+    if pf_raw == "-":
+        cli_args.append("--prefer-industries=")
+    elif pf_raw:
+        cli_args.append(f"--prefer-industries={pf_raw}")
     if sl_raw:
-        sl_val = _parse_float(sl_raw, 7.0, "止损%", min_val=1.0)
-        cli_args += ["--stop-loss-pct", str(sl_val)]
+        sl_val = _parse_float(sl_raw, -1.0, "止损%", min_val=0.5, max_val=99.0)
+        if sl_val > 0:
+            cli_args.append(f"--stop-loss-pct={sl_val}")
 
     ok, out = run_cli(cli_args)
     if ok:
-        print("\n[已保存] 你的专属策略档案已写入 config/user_profile.json！之后随时选 [7] 可修改。\n")
+        print("\n[已保存] 你的专属策略档案已写入 config/user_profile.json！之后随时选 [8] 可修改。\n")
         return True
     print(f"\n[保存失败] {out}\n")
     return False
@@ -333,10 +387,10 @@ def run_interactive() -> int:
         summary = (
             f"{prof.get('budget_cny', 15000):g}元 / {prof.get('slots', 3)}仓 / "
             f"{prof.get('style_label', '未配置')} / 止损-{prof.get('stop_loss_pct', 7):g}%"
-            if prof.get("configured") else "未配置（建议先选 [7] 设置）"
+            if prof.get("configured") else "未配置（建议先选 [8] 设置）"
         )
         print("\n" + "=" * 58)
-        print(" A股专属分析助手 (v3.5) - 通用 AI 模式")
+        print(" A股专属分析助手 (v3.6) - 通用 AI 模式")
         print(f" 当前档案：{summary}")
         print("=" * 58)
         print(" [1] 查看今日大盘红黄绿灯与热门板块（生成提示词）")
@@ -345,7 +399,8 @@ def run_interactive() -> int:
         print(" [4] 复盘我的模拟观察账本（生成提示词）")
         print(" [5] 添加股票到模拟观察账本（直接写入本地）")
         print(" [6] 平仓结清模拟观察账本中的股票（直接更新本地）")
-        print(" [7] 查看 / 重新配置我的专属策略档案")
+        print(" [7] 修改 / 删除观察账本中的记录（误记修正）")
+        print(" [8] 查看 / 重新配置我的专属策略档案")
         print(" [0] 退出")
         try:
             choice = input("\n请输入序号并回车：").strip()
@@ -373,33 +428,91 @@ def run_interactive() -> int:
             try:
                 code = input("请输入 6 位股票代码：").strip()
                 name = input("请输入股票名称：").strip()
+                price_raw = input("买入参考价（留空自动抓取最新价）：").strip()
                 lots_raw = input("手数（默认 1）：")
+                sl_raw = input("自定义止损价（留空按个人止损%计算）：").strip()
+                tp_raw = input("目标止盈价（可选，留空跳过）：").strip()
                 reason = input("简短理由（可选）：").strip()
             except (KeyboardInterrupt, EOFError):
                 print("\n已取消。")
                 continue
             lots = _parse_int(lots_raw, 1, "手数")
             if code and name:
-                ok, out = run_cli(["log-add", code, name, "--lots", str(lots), "--reason", reason])
+                cli_args = ["log-add", f"--lots={lots}"]
+                if price_raw:
+                    cli_args.append(f"--price={_parse_float(price_raw, 0.0, '买入价', min_val=0.01, max_val=10000.0)}")
+                if sl_raw:
+                    cli_args.append(f"--stop-loss={_parse_float(sl_raw, 0.0, '止损价', min_val=0.01, max_val=10000.0)}")
+                if tp_raw:
+                    cli_args.append(f"--target-price={_parse_float(tp_raw, 0.0, '目标价', min_val=0.01, max_val=10000.0)}")
+                if reason:
+                    cli_args.append(f"--reason={reason}")
+                cli_args += ["--", code, name]
+                ok, out = run_cli(cli_args)
                 print(out if ok else f"[失败] {out}")
         elif choice == "6":
+            watching = _list_watching_records()
+            if watching:
+                print("\n当前观察中的记录：")
+                for w in watching:
+                    print(f"  [ID={w.get('id')}] {w.get('code')} {w.get('name')} 买入={w.get('entry_price')} 手数={w.get('lots')}")
             try:
-                code = input("请输入要平仓的 6 位股票代码：").strip()
-                note = input("离场原因（可选）：").strip()
+                key = input("请输入要平仓的记录 ID 或 6 位股票代码：").strip()
+                price_raw = input("平仓价（留空自动抓取最新价）：").strip()
+                note = input("离场原因（可选，填『止损』将纳入冷静期）：").strip()
             except (KeyboardInterrupt, EOFError):
                 print("\n已取消。")
                 continue
-            if code:
-                ok, out = run_cli(["log-close", "--code", code, "--note", note])
+            if key:
+                cli_args = ["log-close"]
+                if key.isdigit() and len(key) < 6:
+                    cli_args.append(f"--id={key}")
+                else:
+                    cli_args.append(f"--code={key}")
+                if price_raw:
+                    cli_args.append(f"--price={_parse_float(price_raw, 0.0, '平仓价', min_val=0.01, max_val=10000.0)}")
+                if note:
+                    cli_args.append(f"--note={note}")
+                ok, out = run_cli(cli_args)
                 print(out if ok else f"[失败] {out}")
         elif choice == "7":
+            try:
+                action = input("请选择 [u] 修改观察中记录 / [d] 删除误记记录：").strip().lower()
+                rec_id = input("请输入记录 ID：").strip()
+                if not rec_id.isdigit():
+                    print("无效的记录 ID。")
+                    continue
+                if action == "d":
+                    ok, out = run_cli(["log-delete", f"--id={rec_id}"])
+                    print(out if ok else f"[失败] {out}")
+                elif action == "u":
+                    sl_raw = input("新止损价（留空不改）：").strip()
+                    tp_raw = input("新目标价（留空不改）：").strip()
+                    lots_raw = input("新手数（留空不改）：").strip()
+                    reason_raw = input("新理由备注（留空不改）：").strip()
+                    cli_args = ["log-update", f"--id={rec_id}"]
+                    if sl_raw:
+                        cli_args.append(f"--stop-loss={sl_raw}")
+                    if tp_raw:
+                        cli_args.append(f"--target-price={tp_raw}")
+                    if lots_raw:
+                        cli_args.append(f"--lots={lots_raw}")
+                    if reason_raw:
+                        cli_args.append(f"--reason={reason_raw}")
+                    ok, out = run_cli(cli_args)
+                    print(out if ok else f"[失败] {out}")
+                else:
+                    print("无效操作。")
+            except (KeyboardInterrupt, EOFError):
+                print("\n已取消。")
+        elif choice == "8":
             run_profile_wizard()
         else:
-            print("无效选项，请输入 0~7。")
+            print("无效选项，请输入 0~8。")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="通用 AI 提示词导出工具 v3.5（支持 Kimi / DeepSeek / 任意 AI）")
+    parser = argparse.ArgumentParser(description="通用 AI 提示词导出工具 v3.6（支持 Kimi / DeepSeek / 任意 AI）")
     parser.add_argument("--interactive", action="store_true", help="启动交互式中文菜单（首次运行自动引导定制专属策略）")
     parser.add_argument("--no-clipboard", dest="no_clipboard_root", action="store_true", help="仅保存 txt 文件，不写入剪贴板（可放在子命令前或后）")
     sub = parser.add_subparsers(dest="cmd")
@@ -415,6 +528,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--slots", type=int, default=None)
     p_scan.add_argument("--max-price", type=float, default=None)
     p_scan.add_argument("--top-n", type=int, default=350)
+    p_scan.add_argument("--style", choices=[s[1] for s in STYLE_MENU], default=None)
+    p_scan.add_argument("--max-buys", type=int, default=None)
+    p_scan.add_argument("--no-regime", action="store_true", default=False)
     add_no_clip(p_scan)
 
     p_diag = sub.add_parser("diagnose", help="导出单股诊断排雷提示词")
@@ -437,7 +553,16 @@ def main() -> int:
     if args.cmd == "market":
         return do_market(no_clipboard=no_clipboard)
     if args.cmd == "scan":
-        return do_scan(args.budget, args.slots, args.max_price, args.top_n, no_clipboard=no_clipboard)
+        return do_scan(
+            args.budget,
+            args.slots,
+            args.max_price,
+            args.top_n,
+            style=args.style,
+            max_buys=args.max_buys,
+            no_regime=args.no_regime,
+            no_clipboard=no_clipboard,
+        )
     if args.cmd == "diagnose":
         return do_diagnose(args.code, no_clipboard=no_clipboard)
     if args.cmd == "log-review":

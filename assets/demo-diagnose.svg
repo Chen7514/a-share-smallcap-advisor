@@ -18,7 +18,7 @@
   <circle cx="24" cy="21" r="6" fill="#ff5f56"/>
   <circle cx="44" cy="21" r="6" fill="#ffbd2e"/>
   <circle cx="64" cy="21" r="6" fill="#27c93f"/>
-  <text x="450" y="26" text-anchor="middle" fill="#c9d1d9" font-family="Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="13" font-weight="600">assistant_cli.py diagnose 000001 — 近 4 期财报体检与排雷快照</text>
+  <text x="450" y="26" text-anchor="middle" fill="#c9d1d9" font-family="Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="13" font-weight="600">assistant_cli.py diagnose 000001 — v3.6 近 4 期财报体检与排雷快照</text>
 
   <!-- Left panel: real diagnose JSON snippet -->
   <rect x="20" y="60" width="465" height="340" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
@@ -31,17 +31,18 @@
   <text x="228" y="158" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">涨跌幅 </text><text x="276" y="158" fill="#ff7b72" font-family="Consolas, monospace" font-size="12">+0.17%</text>
   <text x="332" y="158" fill="#8b949e" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">(新浪/腾讯) }</text>
 
-  <text x="50" y="186" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"financials_recent_4q"</text><text x="214" y="186" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: [</text>
-  <text x="64" y="210" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-09-30", "营收同比": </text><text x="314" y="210" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">2.42%</text><text x="358" y="210" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">,</text>
-  <text x="74" y="230" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">"归母净利同比": </text><text x="178" y="230" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">2.21%</text><text x="222" y="230" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">, "扣非净利": </text><text x="310" y="230" fill="#ffa657" font-family="Consolas, monospace" font-size="11.5">391.24亿</text><text x="372" y="230" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">, "ROE": 8.07 },</text>
-  <text x="64" y="254" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-06-30", "营收同比": </text><text x="314" y="254" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">1.78%</text><text x="358" y="254" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">,</text>
-  <text x="74" y="274" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">"归母净利同比": </text><text x="178" y="274" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">3.32%</text><text x="222" y="274" fill="#8b949e" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">, ... },</text>
-  <text x="50" y="298" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">],</text>
+  <text x="50" y="184" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"financials_recent_4q"</text><text x="214" y="184" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: {</text>
+  <text x="64" y="206" fill="#79c0ff" font-family="Consolas, monospace" font-size="11.5">"quarters"</text><text x="140" y="206" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">: [</text>
+  <text x="74" y="228" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-09-30", "营收同比": </text><text x="320" y="228" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">2.42%</text><text x="364" y="228" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">, "ROE": 8.07 },</text>
+  <text x="74" y="250" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="11.5">{ "报告期": "2026-06-30", "归母净利同比": </text><text x="336" y="250" fill="#7ee787" font-family="Consolas, monospace" font-size="11.5">3.32%</text><text x="380" y="250" fill="#8b949e" font-family="Consolas, monospace" font-size="11.5">, ... }</text>
+  <text x="64" y="272" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">], </text><text x="86" y="272" fill="#79c0ff" font-family="Consolas, monospace" font-size="11.5">"red_flags"</text><text x="166" y="272" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">: [], </text><text x="206" y="272" fill="#79c0ff" font-family="Consolas, monospace" font-size="11.5">"summary_flags"</text><text x="316" y="272" fill="#c9d1d9" font-family="Consolas, monospace" font-size="11.5">: []</text>
+  <text x="50" y="294" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">},</text>
 
-  <text x="50" y="324" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"upcoming_unlocks_90d"</text><text x="214" y="324" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 未来90天解禁扫描</text>
-  <text x="50" y="346" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"recent_holder_changes_90d"</text><text x="250" y="346" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近90天股东增减持</text>
-  <text x="50" y="368" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"technical_last_10d"</text><text x="200" y="368" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近10日均线 / MACD / RSI</text>
-  <text x="36" y="390" fill="#8b949e" font-family="Consolas, monospace" font-size="12">}</text>
+  <text x="50" y="318" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"upcoming_unlocks_90d"</text><text x="214" y="318" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 未来90天解禁扫描</text>
+  <text x="50" y="340" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"recent_holder_changes_90d"</text><text x="250" y="340" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近90天股东增减持</text>
+  <text x="50" y="362" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"technical_last_10d"</text><text x="200" y="362" fill="#c9d1d9" font-family="Consolas, 'Microsoft YaHei', monospace" font-size="12">: 近10日均线 / MACD / RSI</text>
+  <text x="50" y="384" fill="#79c0ff" font-family="Consolas, monospace" font-size="12">"data_quality"</text><text x="148" y="384" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12">: { </text><text x="174" y="384" fill="#7ee787" font-family="Consolas, monospace" font-size="12">"warnings": []</text><text x="282" y="384" fill="#c9d1d9" font-family="Consolas, monospace" font-size="12"> }</text>
+  <text x="36" y="396" fill="#8b949e" font-family="Consolas, monospace" font-size="12">}</text>
 
   <!-- Right panel: 4-block beginner output -->
   <rect x="505" y="60" width="375" height="340" rx="10" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
@@ -49,7 +50,7 @@
 
   <rect x="525" y="106" width="335" height="58" rx="8" fill="#161b22" stroke="#238636" stroke-width="0.9"/>
   <text x="539" y="128" fill="#7ee787" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">1. 一句话结论</text>
-  <text x="539" y="149" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">结合大盘红黄绿灯 · 建议手数 · 金额 · -7% 止损价</text>
+  <text x="539" y="149" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">结合大盘红黄绿灯 · 建议手数 · 金额 · 个人止损价</text>
 
   <rect x="525" y="176" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
   <text x="539" y="198" fill="#79c0ff" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">2. 财报与排雷体检</text>
@@ -57,7 +58,7 @@
 
   <rect x="525" y="246" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
   <text x="539" y="268" fill="#d2a8ff" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">3. 技术面与位置</text>
-  <text x="539" y="289" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">均线结构 · 偏离 MA20 ≤ 8% 防追高 · 支撑/压力</text>
+  <text x="539" y="289" fill="#c9d1d9" font-family="'Microsoft YaHei', sans-serif" font-size="11.5">均线结构 · 按个人风格阈值防追高 · 支撑/压力</text>
 
   <rect x="525" y="316" width="335" height="58" rx="8" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
   <text x="539" y="338" fill="#ffa657" font-family="'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">4. 逻辑与催化</text>

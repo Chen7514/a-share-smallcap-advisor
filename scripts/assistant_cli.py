@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-A-Share Assistant Unified CLI (v3.5 - Personalized Strategy Profiles + 6 Built-in Styles)
+A-Share Assistant Unified CLI (v3.6 - Resilient Multi-Source + Full Journal CRUD + Parallel I/O)
 Features:
 - User Profile (`config/user_profile.json`): personal budget, slots, risk style, max price, stop-loss, cooldown, industry filters & broker fee settings
 - 6 Built-in Strategy Styles backed by `strategy_lab.strategies` (conservative/balanced/oversold/momentum/rotation/leader)
-- Dynamic 3-Tier Market Regime Light (HS300 vs MA20/MA60 & MA20 slope) scaled to user's own slot count & style
-- Industry exclusion/preference & configurable per-sector concentration cap
-- Fundamental Financial Audit in `diagnose`: latest 4 quarters revenue/profit/ROE/debt + automatic red-flag alerts
-- Profile-aware stop-loss, trailing take-profit, cooldown & fee deduction in `log-add` / `log-review`
+- 4-layer stock name & industry resolver: 30-day cache -> Eastmoney (single + batch partial) -> Sina -> CNINFO -> A-code name cache
+- Thread-safe MarketDataProvider & parallel subprocess execution in `market`, `diagnose`, and `log-review`
+- Atomic JSON writes (`os.replace`) & strict NaN/Inf sanitization (`allow_nan=False`)
+- Full paper-trading journal lifecycle: `log-add`, `log-update`, `log-close`, `log-delete`, `log-review`
 """
 import argparse
 import html
@@ -17,9 +17,11 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PYTHON_EXE = Path(sys.executable)
@@ -31,6 +33,10 @@ PROFILE_FILE = BASE_DIR / "config" / "user_profile.json"
 SECTOR_CACHE_FILE = BASE_DIR / "cache" / "sector_info_cache.json"
 SECTOR_CACHE_TTL_SEC = 30 * 86400
 
+_THREAD_LOCAL = threading.local()
+_JOURNAL_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+
 # Default A-share fee rates for small-capital realism (set commission_min_cny=0 if 免五 is enabled)
 DEFAULT_FEE_CONFIG = {
     "commission_rate": 0.00025,    # 万2.5 each side
@@ -38,7 +44,6 @@ DEFAULT_FEE_CONFIG = {
     "transfer_fee_rate": 0.00001,  # 过户费 万0.1 each side
     "stamp_duty_rate": 0.0005,     # 印花税 千0.5 sell side only
 }
-FEE_CONFIG = dict(DEFAULT_FEE_CONFIG)
 
 STYLE_PRESETS = {
     "conservative": {
@@ -132,6 +137,61 @@ ONBOARDING_QUESTIONS = [
 ]
 
 
+def _to_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _sanitize_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
+def _emit_json(obj: Any) -> None:
+    print(json.dumps(_sanitize_json(obj), ensure_ascii=False, indent=2, allow_nan=False))
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    payload = json.dumps(_sanitize_json(data), ensure_ascii=False, indent=2, allow_nan=False)
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(payload)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _get_market_provider():
+    prov = getattr(_THREAD_LOCAL, "market_provider", None)
+    if prov is None:
+        from paper_trading.market_data import MarketDataProvider
+
+        prov = MarketDataProvider()
+        _THREAD_LOCAL.market_provider = prov
+    return prov
+
+
 def suggest_slots(budget_cny: float) -> int:
     if budget_cny <= 20000:
         return 3
@@ -155,13 +215,15 @@ def _parse_csv_list(raw: str | None) -> list[str]:
 
 
 def _fail(message: str, code: int = 2) -> None:
-    print(json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2))
+    _emit_json({"ok": False, "error": message})
     sys.exit(code)
 
 
 def _validate_range(val, label: str, *, min_val=None, max_val=None, min_inclusive: bool = True, max_inclusive: bool = True) -> None:
     if val is None:
         return
+    if isinstance(val, bool):
+        _fail(f"参数 {label} 必须是有效数值（收到：{val}）")
     if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
         _fail(f"参数 {label} 必须是有效数值（收到：{val}）")
     if min_val is not None:
@@ -175,14 +237,10 @@ def _validate_range(val, label: str, *, min_val=None, max_val=None, min_inclusiv
 
 
 def _clean_code(code: str | None) -> str:
-    s = str(code or "").strip().lower()
-    for prefix in ("sh", "sz", "bj"):
-        if s.startswith(prefix) and len(s) > 6:
-            s = s[len(prefix):]
-    for suffix in (".sh", ".sz", ".bj", ".xshg", ".xshe"):
-        if s.endswith(suffix):
-            s = s[: -len(suffix)]
-    return s.strip().zfill(6)
+    raw = str(code or "").strip().upper()
+    cleaned = re.sub(r"^(SH|SZ|BJ)\.?", "", raw)
+    cleaned = re.sub(r"\.(XSHG|XSHE|SH|SZ|BJ)$", "", cleaned)
+    return cleaned.strip().zfill(6) if cleaned.strip() else ""
 
 
 def _validate_code(code: str | None) -> str:
@@ -196,6 +254,10 @@ def _validate_code(code: str | None) -> str:
     return cleaned
 
 
+def _is_bse_code(code: str) -> bool:
+    return code.startswith(("43", "83", "87", "920"))
+
+
 def load_profile() -> dict:
     configured = False
     raw: dict = {}
@@ -203,8 +265,10 @@ def load_profile() -> dict:
         try:
             text = PROFILE_FILE.read_text(encoding="utf-8").strip()
             if text:
-                raw = json.loads(text)
-                configured = bool(raw.get("configured", True))
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    raw = parsed
+                    configured = bool(raw.get("configured", True))
         except Exception:
             raw = {}
     style_key = raw.get("style", "balanced")
@@ -244,11 +308,10 @@ def load_profile() -> dict:
 
 
 def save_profile(profile: dict) -> dict:
-    PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
     to_save = dict(profile)
     to_save["configured"] = True
     to_save["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    PROFILE_FILE.write_text(json.dumps(to_save, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(PROFILE_FILE, to_save)
     return to_save
 
 
@@ -272,10 +335,11 @@ def calc_roundtrip_fees(buy_amount: float, sell_amount: float, fee_cfg: dict | N
         "fee_note": f"万{comm_wan}佣金({min_note})+双边过户费万0.1+卖出印花税千0.5",
     }
 
+
 sys.path.insert(0, str(STRATEGY_SCRIPTS))
 
 
-def run_py(script_path: Path, args: list[str], cwd: Path, timeout: int = 120) -> dict:
+def run_py(script_path: Path, args: list[str], cwd: Path, timeout: int = 120, allow_nonzero_json: bool = False) -> dict:
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -296,6 +360,11 @@ def run_py(script_path: Path, args: list[str], cwd: Path, timeout: int = 120) ->
             err_text = proc.stderr.strip() or out or f"exit {proc.returncode}"
             if "API 9201" in err_text or "返回数据为空" in err_text:
                 return {"ok": True, "status": "empty", "data": []}
+            if allow_nonzero_json and out:
+                try:
+                    return {"ok": False, "partial_ok": True, "data": json.loads(out), "error": err_text}
+                except json.JSONDecodeError:
+                    pass
             return {"ok": False, "error": err_text}
         try:
             return {"ok": True, "data": json.loads(out)}
@@ -329,7 +398,7 @@ def _summarize_sector_error(raw_err: str) -> str:
     return summary[:120] + ("..." if len(summary) > 120 else "")
 
 
-def _clean_sector_value(val: str | None) -> str:
+def _clean_sector_value(val: Any) -> str:
     s = html.unescape(re.sub(r"<[^>]+>", "", str(val or ""))).strip()
     if s in ("", "-", "--", "—", "暂无", "未知", "None", "null"):
         return ""
@@ -344,6 +413,18 @@ def _parse_sina_industry_html(html_text: str) -> tuple[str, str]:
     i_match = re.search(r"所属行业板块.*?<td[^>]*>(.*?)</td>", text, re.S)
     industry = _clean_sector_value(i_match.group(1)) if i_match else ""
     return name, industry
+
+
+def _extract_sector_rows(payload: Any) -> list[dict]:
+    """Accept both batch `{'data': [...]}` and single-stock flat `{'code': ..., 'industry': ...}` payloads."""
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            return [r for r in payload["data"] if isinstance(r, dict)]
+        if "code" in payload:
+            return [payload]
+    elif isinstance(payload, list):
+        return [r for r in payload if isinstance(r, dict)]
+    return []
 
 
 def _fetch_sina_sector_one(code: str, timeout: int = 8) -> dict | None:
@@ -391,14 +472,14 @@ def _load_sector_cache() -> dict:
 
 def _save_sector_cache(cache: dict) -> None:
     try:
-        SECTOR_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SECTOR_CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        with _CACHE_LOCK:
+            _atomic_write_json(SECTOR_CACHE_FILE, cache)
     except Exception:
         pass
 
 
 def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
-    """Multi-source stock name & industry resolver: Cache -> Eastmoney -> Sina -> CNINFO -> A-code name cache."""
+    """Multi-source stock name & industry resolver: Cache -> Eastmoney (single+partial) -> Sina -> CNINFO -> A-code cache."""
     codes = [str(c).zfill(6) for c in dict.fromkeys(codes) if c]
     if not codes:
         return {}, {
@@ -410,7 +491,8 @@ def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
         }
 
     now_ts = datetime.now().timestamp()
-    cache = _load_sector_cache()
+    with _CACHE_LOCK:
+        cache = _load_sector_cache()
     cache_dirty = False
     out: dict[str, dict] = {}
     sources_used: set[str] = set()
@@ -428,42 +510,47 @@ def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
                 }
                 sources_used.add("cache")
 
-    # Layer 1: Eastmoney primary source
+    # Layer 1: Eastmoney primary source (supports flat single-stock JSON & partial batch exit=1)
     need_em = [c for c in codes if not out.get(c, {}).get("industry")]
     if need_em:
-        res = run_py(DATA_DIR / "scripts" / "fetch_sector_info.py", need_em + ["--no-concepts", "--json"], DATA_DIR, 45)
-        if res.get("ok") and isinstance(res.get("data"), dict):
-            rows = res["data"].get("data", [])
-            em_hit = False
-            for row in rows:
-                c = str(row.get("code", "")).zfill(6)
-                name = _clean_sector_value(row.get("name"))
-                ind = _clean_sector_value(row.get("industry"))
-                if name or ind:
-                    out.setdefault(c, {"name": "", "industry": ""})
-                    if name and not out[c]["name"]:
-                        out[c]["name"] = name
-                    if ind:
-                        out[c]["industry"] = ind
-                        cache[c] = {"name": out[c]["name"], "industry": ind, "source": "eastmoney", "ts": now_ts}
-                        cache_dirty = True
-                        em_hit = True
-            if em_hit:
-                sources_used.add("eastmoney")
+        res = run_py(
+            DATA_DIR / "scripts" / "fetch_sector_info.py",
+            need_em + ["--no-concepts", "--json"],
+            DATA_DIR,
+            45,
+            allow_nonzero_json=True,
+        )
+        rows = _extract_sector_rows(res.get("data")) if (res.get("ok") or res.get("partial_ok")) else []
+        em_hit = False
+        for row in rows:
+            c = str(row.get("code", "")).zfill(6)
+            name = _clean_sector_value(row.get("name"))
+            ind = _clean_sector_value(row.get("industry"))
+            if name or ind:
+                out.setdefault(c, {"name": "", "industry": ""})
+                if name and not out[c]["name"]:
+                    out[c]["name"] = name
+                if ind:
+                    out[c]["industry"] = ind
+                    cache[c] = {"name": out[c]["name"], "industry": ind, "source": "eastmoney", "ts": now_ts}
+                    cache_dirty = True
+                    em_hit = True
+        if em_hit:
+            sources_used.add("eastmoney")
+        if not res.get("ok") or len(rows) < len(need_em):
+            first_err = next((str(r.get("error")) for r in rows if r.get("error")), "")
+            if first_err:
+                primary_error = _summarize_sector_error(first_err)
+            elif not res.get("ok"):
+                primary_error = _summarize_sector_error(res.get("error") or "东财行业接口请求失败")
             elif not rows:
                 primary_error = "行业接口返回空数据"
-            else:
-                first_err = next((str(r.get("error")) for r in rows if r.get("error")), "")
-                if first_err:
-                    primary_error = _summarize_sector_error(first_err)
-        else:
-            primary_error = _summarize_sector_error(res.get("error") or "东财行业接口请求失败")
 
     # Layer 2: Sina CorpOtherInfo fallback (fast concurrent HTTP)
     need_sina = [c for c in codes if not out.get(c, {}).get("industry")]
     if need_sina:
         sina_hit = False
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=min(6, len(need_sina))) as pool:
             futs = {pool.submit(_fetch_sina_sector_one, c): c for c in need_sina}
             for fut in as_completed(futs):
                 c = futs[fut]
@@ -481,22 +568,25 @@ def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
         if sina_hit:
             sources_used.add("sina_fallback")
 
-    # Layer 3: CNINFO fallback via AkShare
+    # Layer 3: CNINFO fallback via AkShare (bounded parallel pool)
     need_cninfo = [c for c in codes if not out.get(c, {}).get("industry")]
     if need_cninfo:
         cninfo_hit = False
-        for c in need_cninfo:
-            info = _fetch_cninfo_sector_one(c)
-            if not info:
-                continue
-            out.setdefault(c, {"name": "", "industry": ""})
-            if info.get("name") and not out[c]["name"]:
-                out[c]["name"] = info["name"]
-            if info.get("industry"):
-                out[c]["industry"] = info["industry"]
-                cache[c] = {"name": out[c]["name"], "industry": info["industry"], "source": "cninfo", "ts": now_ts}
-                cache_dirty = True
-                cninfo_hit = True
+        with ThreadPoolExecutor(max_workers=min(4, len(need_cninfo))) as pool:
+            futs = {pool.submit(_fetch_cninfo_sector_one, c): c for c in need_cninfo}
+            for fut in as_completed(futs):
+                c = futs[fut]
+                info = fut.result()
+                if not info:
+                    continue
+                out.setdefault(c, {"name": "", "industry": ""})
+                if info.get("name") and not out[c]["name"]:
+                    out[c]["name"] = info["name"]
+                if info.get("industry"):
+                    out[c]["industry"] = info["industry"]
+                    cache[c] = {"name": out[c]["name"], "industry": info["industry"], "source": "cninfo", "ts": now_ts}
+                    cache_dirty = True
+                    cninfo_hit = True
         if cninfo_hit:
             sources_used.add("cninfo_fallback")
 
@@ -517,8 +607,8 @@ def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
                 import akshare as ak
                 df = ak.stock_info_a_code_name()
                 code_map = {str(r["code"]).zfill(6): str(r["name"]) for _, r in df.iterrows()}
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps(code_map, ensure_ascii=False), encoding="utf-8")
+                with _CACHE_LOCK:
+                    _atomic_write_json(cache_file, code_map)
             for c in missing_name:
                 if c in code_map:
                     out.setdefault(c, {"name": "", "industry": ""})
@@ -558,6 +648,23 @@ def fetch_names(codes: list[str]) -> dict[str, dict]:
     return out
 
 
+def _fetch_price_with_fallback(code: str) -> float | None:
+    q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
+    if q.get("ok") and isinstance(q.get("data"), dict):
+        p = _to_finite_float(q["data"].get("最新价") or q["data"].get("price"))
+        if p is not None and p > 0:
+            return p
+    try:
+        df = _get_market_provider().get_history(code, count=5)
+        if df is not None and not df.empty:
+            p = _to_finite_float(df.iloc[-1]["close"])
+            if p is not None and p > 0:
+                return p
+    except Exception:
+        pass
+    return None
+
+
 def get_market_regime(profile: dict | None = None) -> dict:
     """3-tier HS300 market regime light dynamically scaled to user's profile slots & style."""
     prof = profile or load_profile()
@@ -567,9 +674,7 @@ def get_market_regime(profile: dict | None = None) -> dict:
     yellow_slots = 1 if base_slots <= 2 else max(1, base_slots // 2)
     red_slots = int(preset.get("red_light_max_slots", 0))
     try:
-        from paper_trading.market_data import MarketDataProvider
-
-        provider = MarketDataProvider()
+        provider = _get_market_provider()
         df = provider.get_history("sh000300", count=80)
         if df is not None and len(df) >= 25:
             closes = df["close"].astype(float)
@@ -593,7 +698,7 @@ def get_market_regime(profile: dict | None = None) -> dict:
                     reasons.append("跌破60日线")
                 if ma20_falling:
                     reasons.append(f"MA20近5日下行({ma20_slope_5d_pct:+.2f}%)")
-                tail_msg = f"空仓休息只看不动" if red_slots == 0 else f"逆势风格最多轻仓{red_slots}仓试错"
+                tail_msg = "空仓休息只看不动" if red_slots == 0 else f"逆势风格最多轻仓{red_slots}仓试错"
                 light = f"红灯(跌破20日线且{'/'.join(reasons)}，{tail_msg})"
                 max_slots = red_slots
             else:
@@ -634,18 +739,17 @@ def cmd_profile_show(_args):
         }
         for k, v in STYLE_PRESETS.items()
     ]
-    print(json.dumps({
+    _emit_json({
         "ok": True,
         "configured": prof["configured"],
         "profile_file": str(PROFILE_FILE),
         "profile": prof,
         "available_styles": styles,
         "onboarding_questions": ONBOARDING_QUESTIONS,
-    }, ensure_ascii=False, indent=2))
+    })
 
 
 def cmd_profile_set(args):
-    # Strict validation BEFORE loading/saving anything
     _validate_range(args.budget, "budget", min_val=0, max_val=1e10, min_inclusive=False)
     _validate_range(args.slots, "slots", min_val=1, max_val=20)
     _validate_range(args.max_price, "max_price", min_val=0, max_val=10000, min_inclusive=False)
@@ -699,27 +803,35 @@ def cmd_profile_set(args):
         "industry_cap": int(args.industry_cap) if args.industry_cap is not None else current["industry_cap"],
         "excluded_industries": _parse_csv_list(args.exclude_industries) if args.exclude_industries is not None else current["excluded_industries"],
         "preferred_industries": _parse_csv_list(args.prefer_industries) if args.prefer_industries is not None else current["preferred_industries"],
-        "respect_regime": preset["respect_regime"] if args.respect_regime is None else bool(args.respect_regime),
+        "respect_regime": (preset["respect_regime"] if style_changed else current["respect_regime"]) if args.respect_regime is None else bool(args.respect_regime),
         "fee_config": fee_cfg,
     }
     saved = save_profile(profile)
-    print(json.dumps({"ok": True, "saved": saved, "profile_file": str(PROFILE_FILE)}, ensure_ascii=False, indent=2))
+    _emit_json({"ok": True, "saved": saved, "profile_file": str(PROFILE_FILE)})
 
 
 def cmd_market(_args):
     prof = load_profile()
-    indices = run_py(
-        DATA_DIR / "scripts" / "fetch_realtime.py",
-        ["--multi-quote", "sh000001,sz399001,sz399006,sh000300", "--json"],
-        DATA_DIR,
-        45,
-    )
-    hot_sectors = run_py(
-        DATA_DIR / "scripts" / "fetch_danginvest.py",
-        ["--summary", "--mode", "sub", "--limit", "10", "--json"],
-        DATA_DIR,
-        45,
-    )
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_idx = pool.submit(
+            run_py,
+            DATA_DIR / "scripts" / "fetch_realtime.py",
+            ["--multi-quote", "sh000001,sz399001,sz399006,sh000300", "--json"],
+            DATA_DIR,
+            45,
+        )
+        f_hot = pool.submit(
+            run_py,
+            DATA_DIR / "scripts" / "fetch_danginvest.py",
+            ["--summary", "--mode", "sub", "--limit", "10", "--json"],
+            DATA_DIR,
+            45,
+        )
+        f_reg = pool.submit(get_market_regime, prof)
+        indices = f_idx.result()
+        hot_sectors = f_hot.result()
+        regime = f_reg.result()
+
     warnings = []
     hot_stale = False
     hot_dq = "unknown"
@@ -735,12 +847,27 @@ def cmd_market(_args):
     else:
         hot_dq = "unavailable"
         warnings.append("热门板块接口抓取失败，请稍后重试或结合联网搜索补全。")
-    if not indices.get("ok"):
+
+    indices_ok = bool(indices.get("ok"))
+    if indices_ok and isinstance(indices.get("data"), list) and indices["data"]:
+        bad_rows = 0
+        for row in indices["data"]:
+            if not isinstance(row, dict):
+                continue
+            price_val = _to_finite_float(row.get("最新价") or row.get("price"))
+            if price_val is None or str(row.get("状态", "")) in ("超时", "失败", "error"):
+                bad_rows += 1
+        if bad_rows == len(indices["data"]):
+            indices_ok = False
+            warnings.append("主要指数实时行情全部返回无效值或超时。")
+        elif bad_rows > 0:
+            warnings.append(f"有 {bad_rows}/{len(indices['data'])} 条主要指数行情缺失或超时。")
+    elif not indices_ok:
         warnings.append("主要指数实时行情抓取失败。")
-    regime = get_market_regime(prof)
+
     if regime.get("light_level") == "unknown":
         warnings.append("沪深300红黄绿灯数据暂时未知。")
-    dq_status = "stale" if hot_stale else ("degraded" if (not hot_sectors.get("ok") or not indices.get("ok") or regime.get("light_level") == "unknown") else "ok")
+    dq_status = "stale" if hot_stale else ("degraded" if (not hot_sectors.get("ok") or not indices_ok or regime.get("light_level") == "unknown") else "ok")
     res = {
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "profile_configured": prof["configured"],
@@ -753,6 +880,7 @@ def cmd_market(_args):
         },
         "data_quality": {
             "status": dq_status,
+            "indices_ok": indices_ok,
             "hot_sectors_stale": hot_stale,
             "hot_sectors_data_quality": hot_dq,
             "hot_sectors_updated_at": hot_updated_at,
@@ -763,7 +891,52 @@ def cmd_market(_args):
         "indices": indices,
         "hot_sectors": hot_sectors,
     }
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    _emit_json(res)
+
+
+def _pick_fin_value(row: dict, keys: tuple[str, ...]) -> float | None:
+    for k in keys:
+        if k in row and row[k] is not None:
+            v = _to_finite_float(row[k])
+            if v is not None:
+                return v
+    return None
+
+
+def _parse_financials_summary(fin_raw: dict) -> dict:
+    fin_summary: dict[str, Any] = {"ok": False, "quarters": [], "red_flags": []}
+    if not (fin_raw.get("ok") and isinstance(fin_raw.get("data"), list) and fin_raw["data"]):
+        return fin_summary
+    top4 = []
+    any_metric = False
+    for q in fin_raw["data"][:4]:
+        if not isinstance(q, dict):
+            continue
+        rev_yoy = _pick_fin_value(q, ("营收同比增长率(%)", "营业总收入同比增长(%)", "主营业务收入增长率(%)"))
+        np_yoy = _pick_fin_value(q, ("归母净利润同比增长率(%)", "净利润同比增长率(%)"))
+        kfjlr = _pick_fin_value(q, ("扣非净利润", "扣除非经常性损益后的净利润"))
+        roe = _pick_fin_value(q, ("加权净资产收益率(%)", "净资产收益率(%)"))
+        debt = _pick_fin_value(q, ("资产负债率(%)",))
+        if any(x is not None for x in (rev_yoy, np_yoy, kfjlr, roe, debt)):
+            any_metric = True
+        top4.append({
+            "报告期": str(q.get("报告期") or q.get("报告日") or "")[:10],
+            "公告日期": str(q.get("公告日期") or "")[:10],
+            "营收同比(%)": round(rev_yoy, 2) if rev_yoy is not None else None,
+            "归母净利同比(%)": round(np_yoy, 2) if np_yoy is not None else None,
+            "扣非净利(亿元)": round(kfjlr / 1e8, 2) if kfjlr is not None else None,
+            "ROE(%)": round(roe, 2) if roe is not None else None,
+            "资产负债率(%)": round(debt, 2) if debt is not None else None,
+        })
+    if not top4 or not any_metric:
+        return {"ok": False, "quarters": top4, "red_flags": [], "error": "财务数据源返回列名不匹配或核心指标为空"}
+    flags = []
+    latest = top4[0]
+    if latest.get("扣非净利(亿元)") is not None and latest["扣非净利(亿元)"] < 0:
+        flags.append(f"最新财报({latest['报告期']})扣非净利润为负({latest['扣非净利(亿元)']}亿元)")
+    if latest.get("归母净利同比(%)") is not None and latest["归母净利同比(%)"] <= -30.0:
+        flags.append(f"最新财报归母净利润同比大幅下滑({latest['归母净利同比(%)']}%)")
+    return {"ok": True, "quarters": top4, "red_flags": flags}
 
 
 def cmd_diagnose(args):
@@ -773,51 +946,48 @@ def cmd_diagnose(args):
     end_90d = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
     start_90d = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
 
-    tech = run_py(DATA_DIR / "scripts" / "fetch_technical.py", [code, "--json"], DATA_DIR, 45)
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        f_tech = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_technical.py", [code, "--json"], DATA_DIR, 45)
+        f_fin = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_history.py", ["--financials", code, "--json"], DATA_DIR, 45)
+        f_unlock = pool.submit(
+            run_py,
+            DATA_DIR / "scripts" / "fetch_corporate_actions.py",
+            ["--kind", "unlock", "--code", code, "--start", today, "--end", end_90d, "--json"],
+            DATA_DIR,
+            45,
+        )
+        f_holder = pool.submit(
+            run_py,
+            DATA_DIR / "scripts" / "fetch_corporate_actions.py",
+            ["--kind", "holder_changes", "--code", code, "--start", start_90d, "--end", today, "--json"],
+            DATA_DIR,
+            45,
+        )
+        f_news = pool.submit(
+            run_py,
+            DATA_DIR / "scripts" / "fetch_company_news.py",
+            ["--code", code, "--days", str(args.news_days), "--json"],
+            DATA_DIR,
+            45,
+            True,
+        )
+        f_names = pool.submit(fetch_names_with_meta, [code])
+        f_quote = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
+
+        tech = f_tech.result()
+        fin_raw = f_fin.result()
+        unlocks = f_unlock.result()
+        holder_changes = f_holder.result()
+        news = f_news.result()
+        info_map, sector_meta = f_names.result()
+        quote = f_quote.result()
+
     if tech.get("ok") and isinstance(tech.get("data"), list) and len(tech["data"]) > 10:
         tech["data"] = tech["data"][-10:]
 
-    fin_raw = run_py(DATA_DIR / "scripts" / "fetch_history.py", ["--financials", code, "--json"], DATA_DIR, 45)
-    fin_summary = {"ok": False, "quarters": [], "red_flags": []}
-    if fin_raw.get("ok") and isinstance(fin_raw.get("data"), list) and fin_raw["data"]:
-        top4 = []
-        for q in fin_raw["data"][:4]:
-            top4.append({
-                "报告期": str(q.get("报告期", ""))[:10],
-                "公告日期": str(q.get("公告日期", ""))[:10],
-                "营收同比(%)": round(q["营收同比增长率(%)"], 2) if q.get("营收同比增长率(%)") is not None else None,
-                "归母净利同比(%)": round(q["归母净利润同比增长率(%)"], 2) if q.get("归母净利润同比增长率(%)") is not None else None,
-                "扣非净利(亿元)": round(q["扣非净利润"] / 1e8, 2) if q.get("扣非净利润") is not None else None,
-                "ROE(%)": q.get("加权净资产收益率(%)"),
-                "资产负债率(%)": round(q["资产负债率(%)"], 2) if q.get("资产负债率(%)") is not None else None,
-            })
-        flags = []
-        latest = top4[0]
-        if latest.get("扣非净利(亿元)") is not None and latest["扣非净利(亿元)"] < 0:
-            flags.append(f"最新财报({latest['报告期']})扣非净利润为负({latest['扣非净利(亿元)']}亿元)")
-        if latest.get("归母净利同比(%)") is not None and latest["归母净利同比(%)"] <= -30.0:
-            flags.append(f"最新财报归母净利润同比大幅下滑({latest['归母净利同比(%)']}%)")
-        fin_summary = {"ok": True, "quarters": top4, "red_flags": flags}
+    fin_summary = _parse_financials_summary(fin_raw)
 
-    unlocks = run_py(
-        DATA_DIR / "scripts" / "fetch_corporate_actions.py",
-        ["--kind", "unlock", "--code", code, "--start", today, "--end", end_90d, "--json"],
-        DATA_DIR,
-        45,
-    )
-    holder_changes = run_py(
-        DATA_DIR / "scripts" / "fetch_corporate_actions.py",
-        ["--kind", "holder_changes", "--code", code, "--start", start_90d, "--end", today, "--json"],
-        DATA_DIR,
-        45,
-    )
-    news = run_py(
-        DATA_DIR / "scripts" / "fetch_company_news.py",
-        ["--code", code, "--days", str(args.news_days), "--json"],
-        DATA_DIR,
-        45,
-    )
-    if news.get("ok") and isinstance(news.get("data"), dict):
+    if isinstance(news.get("data"), dict) and (news.get("ok") or news.get("partial_ok")):
         nd = news["data"]
         nstatus = nd.get("status", "unknown")
         nitems = nd.get("data") if isinstance(nd.get("data"), list) else []
@@ -835,29 +1005,44 @@ def cmd_diagnose(args):
         else:
             news["data_quality"] = "ok" if nitems else "empty"
 
-    info_map, sector_meta = fetch_names_with_meta([code])
     info = info_map.get(code, {})
-    quote = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
-
     dq_warnings = []
+    if _is_bse_code(code):
+        dq_warnings.append("北交所代码（8/920开头）部分上游免费接口暂未完全支持，缺失字段请以官方公告为准。")
     if not quote.get("ok"):
         dq_warnings.append("实时行情抓取失败")
     if not fin_summary.get("ok"):
-        dq_warnings.append("近4期财报数据抓取失败或为空")
+        dq_warnings.append(fin_summary.get("error") or "近4期财报数据抓取失败或为空")
     if not tech.get("ok"):
         dq_warnings.append(f"技术指标模块失败：{tech.get('error', '未知错误')}")
     if not news.get("ok"):
         dq_warnings.append(news.get("warning") or "新闻/公告源抓取失败")
     elif news.get("data_quality") == "partial":
         dq_warnings.append(news.get("warning"))
+    if not unlocks.get("ok") or (isinstance(unlocks.get("data"), dict) and unlocks["data"].get("status") in ("unavailable", "partial")):
+        dq_warnings.append("未来90天解禁数据抓取失败或不全，排雷时请配合联网核查。")
+    if not holder_changes.get("ok") or (isinstance(holder_changes.get("data"), dict) and holder_changes["data"].get("status") in ("unavailable", "partial")):
+        dq_warnings.append("近90天股东增减持数据抓取失败或不全，排雷时请配合联网核查。")
     if not info.get("industry"):
         dq_warnings.append(f"行业信息抓取失败（{sector_meta.get('sector_error') or '未知错误'}）")
+
+    q_data = quote.get("data") if isinstance(quote.get("data"), dict) else {}
+    unlock_rows = (unlocks.get("data") or {}).get("data") if isinstance(unlocks.get("data"), dict) else (unlocks.get("data") if isinstance(unlocks.get("data"), list) else [])
+    holder_rows = (holder_changes.get("data") or {}).get("data") if isinstance(holder_changes.get("data"), dict) else (holder_changes.get("data") if isinstance(holder_changes.get("data"), list) else [])
 
     res = {
         "code": code,
         "name": info.get("name", ""),
         "industry": info.get("industry", ""),
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "summary_flags": {
+            "quote_price": _to_finite_float(q_data.get("最新价") or q_data.get("price")),
+            "quote_change_pct": _to_finite_float(q_data.get("涨跌幅") or q_data.get("change_pct")),
+            "financial_red_flag_count": len(fin_summary.get("red_flags") or []),
+            "unlocks_90d_count": len(unlock_rows) if isinstance(unlock_rows, list) else 0,
+            "holder_changes_90d_count": len(holder_rows) if isinstance(holder_rows, list) else 0,
+            "warning_count": len(dq_warnings),
+        },
         "data_quality": {
             "status": "degraded" if dq_warnings else "ok",
             "sector_sources": sector_meta.get("sector_sources", []),
@@ -871,7 +1056,7 @@ def cmd_diagnose(args):
         "upcoming_unlocks_90d": unlocks,
         "recent_holder_changes_90d": holder_changes,
     }
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    _emit_json(res)
 
 
 def cmd_scan(args):
@@ -885,24 +1070,24 @@ def cmd_scan(args):
     _validate_range(args.industry_cap, "industry_cap", min_val=1, max_val=20)
 
     import pandas as pd
-    from paper_trading.market_data import MarketDataProvider
     from strategy_lab import strategy_params
     from strategy_lab.indicators import add_rsi
     from strategy_lab.strategies import STRATEGY_BUILDERS
 
     prof = load_profile()
+    style_override = args.style is not None and args.style != prof["style"]
     style_key = args.style if args.style is not None else prof["style"]
     preset = STYLE_PRESETS.get(style_key, STYLE_PRESETS["balanced"])
     budget = float(args.budget) if args.budget is not None else float(prof["budget_cny"])
     slots = int(args.slots) if args.slots is not None else int(prof["slots"])
     max_price = float(args.max_price) if args.max_price is not None else float(prof["max_price_cny"])
-    max_ma20_dev = float(args.max_ma20_dev) if args.max_ma20_dev is not None else float(prof["max_ma20_dev"])
-    max_20d_gain = float(args.max_20d_gain) if args.max_20d_gain is not None else float(prof["max_20d_gain"])
+    max_ma20_dev = float(args.max_ma20_dev) if args.max_ma20_dev is not None else float(preset["max_ma20_dev"] if style_override else prof["max_ma20_dev"])
+    max_20d_gain = float(args.max_20d_gain) if args.max_20d_gain is not None else float(preset["max_20d_gain"] if style_override else prof["max_20d_gain"])
+    stop_loss_pct = float(preset["stop_loss_pct"] if style_override else prof["stop_loss_pct"])
     industry_cap = int(args.industry_cap) if args.industry_cap is not None else int(prof["industry_cap"])
     excluded_ind = _parse_csv_list(args.exclude_industries) if args.exclude_industries is not None else list(prof["excluded_industries"])
     preferred_ind = _parse_csv_list(args.prefer_industries) if args.prefer_industries is not None else list(prof["preferred_industries"])
     respect_regime = prof["respect_regime"] if args.respect_regime is None else bool(args.respect_regime)
-    stop_loss_pct = float(prof["stop_loss_pct"])
 
     effective_prof = dict(prof)
     effective_prof.update({"slots": slots, "style": style_key})
@@ -914,14 +1099,21 @@ def cmd_scan(args):
     builder = STRATEGY_BUILDERS[strat_name]
     strat_params = strategy_params.TREND_PULLBACK_PARAMS if strat_name == "trend_pullback" else {}
 
-    provider = MarketDataProvider()
-    universe = provider.get_mainboard_universe(as_of=None, top_n=args.top_n)
+    universe = _get_market_provider().get_mainboard_universe(as_of=None, top_n=args.top_n)
+    loaded_stocks = 0
+    failed_stocks = 0
+    stats_lock = threading.Lock()
 
     def eval_one(code: str):
+        nonlocal loaded_stocks, failed_stocks
         try:
-            df = provider.get_history(code, count=80)
+            df = _get_market_provider().get_history(code, count=80)
             if df is None or len(df) < 35:
+                with stats_lock:
+                    failed_stocks += 1
                 return None
+            with stats_lock:
+                loaded_stocks += 1
             en = builder(df, strat_params)
             if en is None or en.empty:
                 return None
@@ -940,12 +1132,17 @@ def cmd_scan(args):
             dist_ma20_pct = round((close / ma20 - 1.0) * 100.0, 2)
             prev_20d_ret = round((close / float(df.iloc[-21]["close"]) - 1.0) * 100.0, 2) if len(df) >= 21 else 0.0
             rsi = float(last["rsi_14"]) if "rsi_14" in last.index and pd.notna(last["rsi_14"]) else None
-            score = float(last.get("score", 0.0))
-            edge = max(score, 0.0) - strategy_params.DEFAULT_ROUNDTRIP_COST_BPS / 10000.0
+            score_last = float(last.get("score", 0.0))
+            exit_today = bool(last.get("exit", False))
+            cost_hurdle = strategy_params.DEFAULT_ROUNDTRIP_COST_BPS / 10000.0
 
-            is_strict_last = bool(last.get("entry", False)) and edge > 0
-            is_strict_prev = bool(prev is not None and prev.get("entry", False)) and (
-                max(float(prev.get("score", 0.0)), 0.0) - strategy_params.DEFAULT_ROUNDTRIP_COST_BPS / 10000.0 > 0
+            is_strict_last = bool(last.get("entry", False)) and (max(score_last, 0.0) - cost_hurdle > 0)
+            score_prev = float(prev.get("score", 0.0)) if prev is not None else 0.0
+            is_strict_prev = (
+                (not is_strict_last)
+                and (not exit_today)
+                and bool(prev is not None and prev.get("entry", False))
+                and (max(score_prev, 0.0) - cost_hurdle > 0)
             )
             if style_key == "oversold":
                 is_near = (
@@ -968,20 +1165,26 @@ def cmd_scan(args):
             if not (is_strict_last or is_strict_prev or is_near):
                 return None
 
-            ts = last["time"]
+            sig_row = prev if is_strict_prev and prev is not None else last
+            ts = sig_row["time"]
             sig_date = ts.strftime("%Y-%m-%d") if hasattr(ts, "strftime") else str(ts)[:10]
+            sig_score = score_prev if is_strict_prev else score_last
+            signal_timing = "today" if is_strict_last else ("prev_day" if is_strict_prev else "near")
             lots = max(1, int(math.floor(per_slot_budget / (close * 100))))
+            suggested_cost = round(lots * close * 100, 2)
             return {
                 "code": str(code).zfill(6),
                 "signal_date": sig_date,
+                "signal_timing": signal_timing,
                 "price": round(close, 3),
                 "one_lot_cny": round(close * 100, 2),
                 "suggested_lots": lots,
-                "suggested_cost_cny": round(lots * close * 100, 2),
+                "suggested_cost_cny": suggested_cost,
+                "over_per_slot_budget": suggested_cost > per_slot_budget,
                 "default_stop_loss": round(close * (1.0 - stop_loss_pct / 100.0), 2),
                 "ma20": round(ma20, 3),
                 "dist_to_ma20_pct": dist_ma20_pct,
-                "score": round(score, 6),
+                "score": round(sig_score, 6),
                 "rsi": None if rsi is None else round(rsi, 2),
                 "prev_20d_ret_pct": prev_20d_ret,
                 "over_ma20_cap": dist_ma20_pct > max_ma20_dev,
@@ -991,15 +1194,18 @@ def cmd_scan(args):
                 "is_near": is_near,
             }
         except Exception:
+            with stats_lock:
+                failed_stocks += 1
             return None
 
     hits = []
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        futs = [pool.submit(eval_one, c) for c in universe]
-        for f in as_completed(futs):
-            r = f.result()
-            if r is not None:
-                hits.append(r)
+    if universe:
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            futs = [pool.submit(eval_one, c) for c in universe]
+            for f in as_completed(futs):
+                r = f.result()
+                if r is not None:
+                    hits.append(r)
 
     strict_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and not h["chase_warning"]]
     demoted_items = [h for h in hits if (h["is_strict_prev"] or h["is_strict_last"]) and h["chase_warning"]]
@@ -1009,9 +1215,9 @@ def cmd_scan(args):
     demoted_items.sort(key=lambda x: (x["dist_to_ma20_pct"], -x["score"]))
     near_items.sort(key=lambda x: (x["dist_to_ma20_pct"], -x["score"]))
 
-    strict_pool = strict_items[: max(args.max_buys * 5, 25)]
-    demoted_pool = demoted_items[:15]
-    near_pool = near_items[:20]
+    strict_pool = strict_items[: max(args.max_buys * 8, 60)]
+    demoted_pool = demoted_items[:30]
+    near_pool = near_items[:30]
 
     codes_needed = sorted({h["code"] for h in strict_pool + demoted_pool + near_pool})
     name_map, sector_meta = fetch_names_with_meta(codes_needed)
@@ -1024,13 +1230,15 @@ def cmd_scan(args):
             unknown_ind_count += 1
 
     dq_warnings = []
+    if not universe:
+        dq_warnings.append("未能获取主板股票池（universe 为空），本次扫描无有效数据。")
+    elif failed_stocks > 0 and failed_stocks / len(universe) > 0.25:
+        dq_warnings.append(f"股票历史 K 线加载失败率较高（失败 {failed_stocks}/{len(universe)} 只），结果可能不完整。")
     industry_data_ok = bool(sector_meta.get("sector_ok", True))
     if codes_needed and (not industry_data_ok or unknown_ind_count == len(codes_needed)):
         industry_data_ok = False
         err_hint = f"（{sector_meta.get('sector_error')}）" if sector_meta.get("sector_error") else ""
-        filter_note = ""
-        if excluded_ind or preferred_ind:
-            filter_note = "；排除/偏好行业过滤无法生效，"
+        filter_note = "；排除/偏好行业过滤无法生效，" if (excluded_ind or preferred_ind) else ""
         dq_warnings.append(f"行业信息获取失败或全部为“未知”{err_hint}{filter_note}已降级为仅技术面筛选。")
     elif unknown_ind_count > 0:
         dq_warnings.append(f"有 {unknown_ind_count}/{len(codes_needed)} 只候选股行业为“未知”，同行业上限及排除/偏好过滤对其不完全生效。")
@@ -1102,6 +1310,8 @@ def cmd_scan(args):
         "data_quality": {
             "status": "degraded" if dq_warnings else "ok",
             "industry_data_ok": industry_data_ok,
+            "loaded_stocks": loaded_stocks,
+            "failed_stocks": failed_stocks,
             "sector_sources": sector_meta.get("sector_sources", []),
             "sector_fallback_note": sector_meta.get("fallback_note"),
             "sector_error": sector_meta.get("sector_error"),
@@ -1122,19 +1332,29 @@ def cmd_scan(args):
         "pullback_watch_demoted": demoted_out,
         "near_signal_watchlist": near_out,
     }
-    print(json.dumps(output, ensure_ascii=False, indent=2))
+    _emit_json(output)
 
 
 def load_journal() -> list:
     if not JOURNAL_FILE.exists():
         return []
-    raw = JOURNAL_FILE.read_text(encoding="utf-8").strip()
-    return json.loads(raw) if raw else []
+    try:
+        raw = JOURNAL_FILE.read_text(encoding="utf-8").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            _fail("观察账本 observation_log.json 结构异常（应为 JSON 数组），请检查或从备份恢复。", code=1)
+        return data
+    except json.JSONDecodeError as exc:
+        _fail(f"观察账本 observation_log.json 解析失败（{exc}），请检查或从备份恢复。", code=1)
+    except OSError as exc:
+        _fail(f"读取观察账本失败：{exc}", code=1)
+    return []
 
 
 def save_journal(records: list):
-    JOURNAL_FILE.parent.mkdir(parents=True, exist_ok=True)
-    JOURNAL_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(JOURNAL_FILE, records)
 
 
 def _trading_days_between(start_date_str: str, end_date: datetime | None = None) -> int:
@@ -1162,19 +1382,22 @@ def check_stop_loss_cooldown(
     stop_loss_pct: float = 7.0,
 ) -> dict | None:
     """Flag if a stock was closed at a stop-loss within the last N trading days."""
+    if cooldown_trading_days <= 0:
+        return None
     code = _clean_code(code)
     loss_threshold = -(abs(stop_loss_pct) * 0.85)
-    for r in reversed(records):
-        if _clean_code(r.get("code", "")) != code:
-            continue
-        if r.get("status") != "closed" or not r.get("exit_date"):
-            continue
+    closed_matches = [
+        r for r in records
+        if _clean_code(r.get("code", "")) == code and r.get("status") == "closed" and r.get("exit_date")
+    ]
+    closed_matches.sort(key=lambda r: str(r.get("exit_date", "")), reverse=True)
+    for r in closed_matches:
         exit_note = str(r.get("exit_note", ""))
-        ret_pct = r.get("realized_return_pct")
+        ret_pct = _to_finite_float(r.get("realized_return_pct"))
         is_stop_loss = ("止损" in exit_note) or (ret_pct is not None and ret_pct <= loss_threshold)
         if is_stop_loss:
             elapsed = _trading_days_between(r["exit_date"])
-            if elapsed <= cooldown_trading_days:
+            if elapsed < cooldown_trading_days:
                 return {
                     "code": code,
                     "exit_date": r["exit_date"],
@@ -1195,46 +1418,112 @@ def cmd_log_add(args):
     _validate_range(args.target_price, "target_price", min_val=0, max_val=10000, min_inclusive=False)
 
     prof = load_profile()
-    records = load_journal()
-    cooldown_days = int(prof.get("cooldown_trading_days", 5))
-    stop_loss_pct = float(prof.get("stop_loss_pct", 7.0))
-    cooldown = check_stop_loss_cooldown(
-        records,
-        code,
-        cooldown_trading_days=cooldown_days,
-        stop_loss_pct=stop_loss_pct,
-    )
-    price = args.price
-    if price is None:
-        q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
-        if q.get("ok") and isinstance(q.get("data"), dict):
-            price = q["data"].get("最新价") or q["data"].get("price")
-    entry_price = float(price) if price is not None else None
-    stop_loss = args.stop_loss
-    if stop_loss is None and entry_price is not None:
-        stop_loss = round(entry_price * (1.0 - stop_loss_pct / 100.0), 2)
+    entry_price = float(args.price) if args.price is not None else _fetch_price_with_fallback(code)
+    if entry_price is None:
+        _fail("无法自动获取最新股价，请通过 --price 手动指定买入参考价。", code=1)
 
+    stop_loss_pct = float(prof.get("stop_loss_pct", 7.0))
+    stop_loss = float(args.stop_loss) if args.stop_loss is not None else round(entry_price * (1.0 - stop_loss_pct / 100.0), 2)
     info = fetch_names([code]).get(code, {})
-    entry = {
-        "id": len(records) + 1,
-        "date": datetime.now().strftime("%Y-%m-%d"),
-        "code": code,
-        "name": args.name or info.get("name", ""),
-        "industry": info.get("industry", "未知"),
-        "entry_price": entry_price,
-        "lots": args.lots,
-        "cost_cny": round(entry_price * 100 * args.lots, 2) if entry_price else None,
-        "stop_loss": stop_loss,
-        "target_price": args.target_price,
-        "reason": args.reason,
-        "status": "watching",
-    }
-    records.append(entry)
-    save_journal(records)
-    resp = {"ok": True, "added": entry, "total_records": len(records)}
+
+    with _JOURNAL_LOCK:
+        records = load_journal()
+        cooldown = check_stop_loss_cooldown(
+            records,
+            code,
+            cooldown_trading_days=int(prof.get("cooldown_trading_days", 5)),
+            stop_loss_pct=stop_loss_pct,
+        )
+        next_id = max((int(r.get("id", 0)) for r in records if isinstance(r, dict)), default=0) + 1
+        entry = {
+            "id": next_id,
+            "date": datetime.now().strftime("%Y-%m-%d"),
+            "code": code,
+            "name": args.name or info.get("name", ""),
+            "industry": info.get("industry", "未知"),
+            "entry_price": round(entry_price, 3),
+            "lots": args.lots,
+            "cost_cny": round(entry_price * 100 * args.lots, 2),
+            "stop_loss": stop_loss,
+            "target_price": float(args.target_price) if args.target_price is not None else None,
+            "reason": args.reason,
+            "status": "watching",
+        }
+        records.append(entry)
+        save_journal(records)
+        total = len(records)
+
+    resp: dict[str, Any] = {"ok": True, "added": entry, "total_records": total}
     if cooldown:
         resp["cooldown_warning"] = cooldown
-    print(json.dumps(resp, ensure_ascii=False, indent=2))
+    _emit_json(resp)
+
+
+def _find_watching_target(records: list, rec_id: int | None, target_code: str | None) -> dict | None:
+    if rec_id is not None:
+        for r in records:
+            if isinstance(r, dict) and r.get("id") == rec_id:
+                if target_code and _clean_code(r.get("code")) != target_code:
+                    _fail(f"记录 ID={rec_id} 对应的代码为 {r.get('code')}，与传入的 {target_code} 不一致。", code=1)
+                if r.get("status") != "watching":
+                    _fail(f"记录 ID={rec_id} 当前状态为 {r.get('status')}，无法操作观察中记录。", code=1)
+                return r
+        _fail(f"未找到 ID={rec_id} 的记录。", code=1)
+    for r in records:
+        if isinstance(r, dict) and target_code and _clean_code(r.get("code")) == target_code and r.get("status") == "watching":
+            return r
+    _fail("未找到对应的观察中记录", code=1)
+    return None
+
+
+def cmd_log_update(args):
+    if args.id is None and not (args.code and str(args.code).strip()):
+        _fail("请至少提供 --id 或 --code 参数之一")
+    if args.id is not None:
+        _validate_range(args.id, "id", min_val=1)
+    target_code = _validate_code(args.code) if args.code else None
+    _validate_range(args.price, "price", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.lots, "lots", min_val=1, max_val=100000)
+    _validate_range(args.stop_loss, "stop_loss", min_val=0, max_val=10000, min_inclusive=False)
+    _validate_range(args.target_price, "target_price", min_val=0, max_val=10000, min_inclusive=False)
+
+    if all(v is None for v in (args.price, args.lots, args.stop_loss, args.target_price, args.reason)):
+        _fail("请至少指定一个要更新的字段（--price / --lots / --stop-loss / --target-price / --reason）。")
+
+    with _JOURNAL_LOCK:
+        records = load_journal()
+        target = _find_watching_target(records, args.id, target_code)
+        if args.price is not None:
+            target["entry_price"] = round(float(args.price), 3)
+        if args.lots is not None:
+            target["lots"] = int(args.lots)
+        if args.price is not None or args.lots is not None:
+            ep = _to_finite_float(target.get("entry_price"))
+            lots = int(target.get("lots", 1))
+            if ep is not None:
+                target["cost_cny"] = round(ep * 100 * lots, 2)
+        if args.stop_loss is not None:
+            target["stop_loss"] = round(float(args.stop_loss), 2)
+        if args.target_price is not None:
+            target["target_price"] = round(float(args.target_price), 2)
+        if args.reason is not None:
+            target["reason"] = args.reason
+        target["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        save_journal(records)
+    _emit_json({"ok": True, "updated": target})
+
+
+def cmd_log_delete(args):
+    _validate_range(args.id, "id", min_val=1)
+    with _JOURNAL_LOCK:
+        records = load_journal()
+        idx = next((i for i, r in enumerate(records) if isinstance(r, dict) and r.get("id") == args.id), None)
+        if idx is None:
+            _fail(f"未找到 ID={args.id} 的观察记录。", code=1)
+        removed = records.pop(idx)
+        save_journal(records)
+        total = len(records)
+    _emit_json({"ok": True, "deleted": removed, "total_records": total})
 
 
 def cmd_log_close(args):
@@ -1245,42 +1534,37 @@ def cmd_log_close(args):
     target_code = _validate_code(args.code) if args.code else None
     _validate_range(args.price, "price", min_val=0, max_val=10000, min_inclusive=False)
 
-    records = load_journal()
-    target = None
-    for r in records:
-        if (args.id is not None and r.get("id") == args.id) or (target_code and _clean_code(r.get("code")) == target_code and r.get("status") == "watching"):
-            target = r
-            break
-    if not target:
-        _fail("未找到对应的观察中记录", code=1)
-    exit_price = args.price
-    if exit_price is None:
-        q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", target["code"], "--json"], DATA_DIR, 30)
-        if q.get("ok") and isinstance(q.get("data"), dict):
-            exit_price = q["data"].get("最新价") or q["data"].get("price")
-    target["status"] = "closed"
-    target["exit_date"] = datetime.now().strftime("%Y-%m-%d")
-    target["exit_price"] = float(exit_price) if exit_price is not None else None
-    target["exit_note"] = args.note
-    if target.get("entry_price") and target.get("exit_price"):
-        lots = target.get("lots", 1)
-        buy_amt = target["entry_price"] * 100 * lots
-        sell_amt = target["exit_price"] * 100 * lots
-        gross_ret = round((target["exit_price"] / target["entry_price"] - 1) * 100, 2)
-        gross_pnl = round((target["exit_price"] - target["entry_price"]) * 100 * lots, 2)
-        prof = load_profile()
-        fees = calc_roundtrip_fees(buy_amt, sell_amt, prof["fee_config"])
-        net_pnl = round(gross_pnl - fees["total_fee_cny"], 2)
-        net_ret = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
-        target["realized_return_pct"] = gross_ret
-        target["realized_pnl_cny"] = gross_pnl
-        target["realized_gross_return_pct"] = gross_ret
-        target["realized_gross_pnl_cny"] = gross_pnl
-        target["estimated_fee_cny"] = fees["total_fee_cny"]
-        target["realized_net_pnl_cny"] = net_pnl
-        target["realized_net_return_pct"] = net_ret
-    save_journal(records)
-    print(json.dumps({"ok": True, "closed": target}, ensure_ascii=False, indent=2))
+    prof = load_profile()
+    with _JOURNAL_LOCK:
+        records = load_journal()
+        target = _find_watching_target(records, args.id, target_code)
+        exit_price = float(args.price) if args.price is not None else _fetch_price_with_fallback(_clean_code(target.get("code")))
+        if exit_price is None:
+            _fail("无法自动获取最新平仓价，请通过 --price 手动指定。", code=1)
+
+        target["status"] = "closed"
+        target["exit_date"] = datetime.now().strftime("%Y-%m-%d")
+        target["exit_price"] = round(exit_price, 3)
+        target["exit_note"] = args.note
+        ep = _to_finite_float(target.get("entry_price"))
+        if ep is not None and ep > 0:
+            lots = int(target.get("lots", 1))
+            buy_amt = ep * 100 * lots
+            sell_amt = exit_price * 100 * lots
+            gross_ret = round((exit_price / ep - 1) * 100, 2)
+            gross_pnl = round((exit_price - ep) * 100 * lots, 2)
+            fees = calc_roundtrip_fees(buy_amt, sell_amt, prof["fee_config"])
+            net_pnl = round(gross_pnl - fees["total_fee_cny"], 2)
+            net_ret = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
+            target["realized_return_pct"] = gross_ret
+            target["realized_pnl_cny"] = gross_pnl
+            target["realized_gross_return_pct"] = gross_ret
+            target["realized_gross_pnl_cny"] = gross_pnl
+            target["estimated_fee_cny"] = fees["total_fee_cny"]
+            target["realized_net_pnl_cny"] = net_pnl
+            target["realized_net_return_pct"] = net_ret
+        save_journal(records)
+    _emit_json({"ok": True, "closed": target})
 
 
 def cmd_log_review(_args):
@@ -1291,7 +1575,7 @@ def cmd_log_review(_args):
     trailing_dd = float(prof["trailing_drawdown_pct"])
     records = load_journal()
     if not records:
-        print(json.dumps({
+        _emit_json({
             "ok": True,
             "message": "观察账本为空",
             "profile_configured": prof["configured"],
@@ -1305,76 +1589,35 @@ def cmd_log_review(_args):
             },
             "market_regime": get_market_regime(prof),
             "records": [],
-        }, ensure_ascii=False, indent=2))
+        })
         return
 
     import pandas as pd
-    from paper_trading.market_data import MarketDataProvider
     from strategy_lab import strategy_params
     from strategy_lab.strategies import STRATEGY_BUILDERS
 
     strat_name = prof["strategy"]
     builder = STRATEGY_BUILDERS.get(strat_name, STRATEGY_BUILDERS["trend_pullback"])
     strat_params = strategy_params.TREND_PULLBACK_PARAMS if strat_name == "trend_pullback" else {}
+    today_str = datetime.now().strftime("%Y-%m-%d")
 
-    provider = MarketDataProvider()
-    reviewed = []
-    wins = 0
-    net_wins = 0
-    evaluated = 0
-    pct_sum = 0.0
-    net_pct_sum = 0.0
-    total_cost = 0.0
-    total_pnl = 0.0
-    total_fees = 0.0
-    total_net_pnl = 0.0
-
-    for r in records:
+    def eval_watching(r: dict) -> dict:
         item = dict(r)
-        ep = r.get("entry_price")
-        lots = r.get("lots", 1)
-        if r.get("status") == "closed" and r.get("exit_price") and ep:
-            buy_amt = ep * 100 * lots
-            sell_amt = r["exit_price"] * 100 * lots
-            pct = round((r["exit_price"] / ep - 1) * 100, 2)
-            pnl = round((r["exit_price"] - ep) * 100 * lots, 2)
-            fees = calc_roundtrip_fees(buy_amt, sell_amt, fee_cfg)
-            net_pnl = round(pnl - fees["total_fee_cny"], 2)
-            net_pct = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
-            item["return_pct"] = pct
-            item["gross_return_pct"] = pct
-            item["sim_pnl_cny"] = pnl
-            item["gross_pnl_cny"] = pnl
-            item["estimated_fee_cny"] = fees["total_fee_cny"]
-            item["estimated_fees"] = fees
-            item["net_pnl_cny"] = net_pnl
-            item["net_return_pct"] = net_pct
-            item["action_signal"] = "已平仓完结"
-            evaluated += 1
-            pct_sum += pct
-            net_pct_sum += net_pct
-            total_cost += buy_amt
-            total_pnl += pnl
-            total_fees += fees["total_fee_cny"]
-            total_net_pnl += net_pnl
-            if pct > 0:
-                wins += 1
-            if net_pnl > 0:
-                net_wins += 1
-            reviewed.append(item)
-            continue
-
+        ep = _to_finite_float(r.get("entry_price"))
+        lots = int(r.get("lots", 1))
+        code = _clean_code(r.get("code"))
         try:
-            q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", r["code"], "--json"], DATA_DIR, 25)
+            q = run_py(DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 25)
             cur = None
             if q.get("ok") and isinstance(q.get("data"), dict):
-                cur = q["data"].get("最新价") or q["data"].get("price")
+                cur = _to_finite_float(q["data"].get("最新价") or q["data"].get("price"))
 
-            df = provider.get_history(r["code"], count=80)
+            df = _get_market_provider().get_history(code, count=80)
             strategy_exit = False
             max_gain_pct = None
             max_dd_pct = None
             pullback_from_peak_pct = None
+            entry_date = str(r.get("date", ""))[:10]
             if df is not None and not df.empty:
                 df = df.copy()
                 df["date_str"] = pd.to_datetime(df["time"]).dt.strftime("%Y-%m-%d")
@@ -1382,17 +1625,21 @@ def cmd_log_review(_args):
                 if en is not None and not en.empty:
                     strategy_exit = bool(en.iloc[-1].get("exit", False))
                 if cur is None:
-                    cur = float(df.iloc[-1]["close"])
-                since = df[df["date_str"] >= r.get("date", "")]
-                if not since.empty and ep:
-                    peak = max(float(since["high"].max()), float(cur))
-                    trough = min(float(since["low"].min()), float(cur))
+                    cur = _to_finite_float(df.iloc[-1]["close"])
+                if ep is not None and ep > 0:
+                    if entry_date == today_str:
+                        peak = max(ep, float(cur)) if cur is not None else ep
+                        trough = min(ep, float(cur)) if cur is not None else ep
+                    else:
+                        since = df[df["date_str"] > entry_date]
+                        peak = max(ep, float(since["high"].max()) if not since.empty else ep, float(cur) if cur is not None else ep)
+                        trough = min(ep, float(since["low"].min()) if not since.empty else ep, float(cur) if cur is not None else ep)
                     max_gain_pct = round((peak / ep - 1) * 100, 2)
                     max_dd_pct = round((trough / ep - 1) * 100, 2)
-                    pullback_from_peak_pct = round((float(cur) / peak - 1) * 100, 2)
+                    if cur is not None and peak > 0:
+                        pullback_from_peak_pct = round((float(cur) / peak - 1) * 100, 2)
 
-            if cur is not None and ep:
-                cur = float(cur)
+            if cur is not None and ep is not None and ep > 0:
                 buy_amt = ep * 100 * lots
                 sell_amt = cur * 100 * lots
                 pct = round((cur / ep - 1) * 100, 2)
@@ -1400,7 +1647,7 @@ def cmd_log_review(_args):
                 fees = calc_roundtrip_fees(buy_amt, sell_amt, fee_cfg)
                 net_pnl = round(pnl - fees["total_fee_cny"], 2)
                 net_pct = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
-                item["current_price"] = cur
+                item["current_price"] = round(cur, 3)
                 item["return_pct"] = pct
                 item["gross_return_pct"] = pct
                 item["sim_pnl_cny"] = pnl
@@ -1413,30 +1660,87 @@ def cmd_log_review(_args):
                 item["max_drawdown_pct"] = max_dd_pct
                 item["strategy_exit_triggered"] = strategy_exit
 
-                stop_loss = r.get("stop_loss") or round(ep * (1.0 - stop_loss_pct / 100.0), 2)
+                stop_loss = _to_finite_float(r.get("stop_loss")) or round(ep * (1.0 - stop_loss_pct / 100.0), 2)
+                actual_sl_pct = round((stop_loss / ep - 1.0) * 100.0, 2)
+                target_price = _to_finite_float(r.get("target_price"))
+                item["target_hit"] = bool(target_price is not None and cur >= target_price)
+
                 if cur <= stop_loss:
-                    item["action_signal"] = f"触发-{stop_loss_pct:g}%硬止损线(<= {stop_loss})，建议果断离场"
+                    item["action_signal"] = f"触发硬止损线({actual_sl_pct:g}%，<= {stop_loss})，建议果断离场"
                 elif max_gain_pct is not None and max_gain_pct >= trailing_trigger and pullback_from_peak_pct is not None and pullback_from_peak_pct <= -trailing_dd:
                     item["action_signal"] = f"触发移动止盈(最高+{max_gain_pct}%后回撤{pullback_from_peak_pct}%)，建议锁利"
+                elif item["target_hit"]:
+                    item["action_signal"] = f"已到达目标价(>= {target_price})，注意分批止盈或上移止损"
                 elif strategy_exit:
                     item["action_signal"] = f"触发策略离场信号({prof['style_label']})，建议果断离场"
                 else:
                     item["action_signal"] = "趋势正常，继续观察"
-
-                evaluated += 1
-                pct_sum += pct
-                net_pct_sum += net_pct
-                total_cost += buy_amt
-                total_pnl += pnl
-                total_fees += fees["total_fee_cny"]
-                total_net_pnl += net_pnl
-                if pct > 0:
-                    wins += 1
-                if net_pnl > 0:
-                    net_wins += 1
         except Exception as e:
             item["review_error"] = str(e)
-        reviewed.append(item)
+        return item
+
+    reviewed: list[dict] = [{}] * len(records)
+    watching_indices = []
+    for idx, r in enumerate(records):
+        if r.get("status") == "closed":
+            item = dict(r)
+            ep = _to_finite_float(r.get("entry_price"))
+            ex = _to_finite_float(r.get("exit_price"))
+            lots = int(r.get("lots", 1))
+            if ep is not None and ep > 0 and ex is not None:
+                buy_amt = ep * 100 * lots
+                sell_amt = ex * 100 * lots
+                pct = round((ex / ep - 1) * 100, 2)
+                pnl = round((ex - ep) * 100 * lots, 2)
+                fees = calc_roundtrip_fees(buy_amt, sell_amt, fee_cfg)
+                net_pnl = round(pnl - fees["total_fee_cny"], 2)
+                net_pct = round(net_pnl / buy_amt * 100, 2) if buy_amt else 0.0
+                item["return_pct"] = pct
+                item["gross_return_pct"] = pct
+                item["sim_pnl_cny"] = pnl
+                item["gross_pnl_cny"] = pnl
+                item["estimated_fee_cny"] = fees["total_fee_cny"]
+                item["estimated_fees"] = fees
+                item["net_pnl_cny"] = net_pnl
+                item["net_return_pct"] = net_pct
+                item["action_signal"] = "已平仓完结"
+            else:
+                item["action_signal"] = "已平仓（缺少买入或平仓价，未计入盈亏）"
+            reviewed[idx] = item
+        else:
+            watching_indices.append(idx)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(6, len(watching_indices) + 1))) as pool:
+        f_regime = pool.submit(get_market_regime, prof)
+        f_watch = {idx: pool.submit(eval_watching, records[idx]) for idx in watching_indices}
+        regime = f_regime.result()
+        for idx, fut in f_watch.items():
+            reviewed[idx] = fut.result()
+
+    wins = 0
+    net_wins = 0
+    evaluated = 0
+    pct_sum = 0.0
+    net_pct_sum = 0.0
+    total_cost = 0.0
+    total_pnl = 0.0
+    total_fees = 0.0
+    total_net_pnl = 0.0
+    for item in reviewed:
+        ep = _to_finite_float(item.get("entry_price"))
+        lots = int(item.get("lots", 1))
+        if item.get("gross_pnl_cny") is not None and ep is not None and ep > 0:
+            evaluated += 1
+            pct_sum += float(item["gross_return_pct"])
+            net_pct_sum += float(item["net_return_pct"])
+            total_cost += ep * 100 * lots
+            total_pnl += float(item["gross_pnl_cny"])
+            total_fees += float(item["estimated_fee_cny"])
+            total_net_pnl += float(item["net_pnl_cny"])
+            if float(item["gross_return_pct"]) > 0:
+                wins += 1
+            if float(item["net_pnl_cny"]) > 0:
+                net_wins += 1
 
     summary = {
         "total": len(records),
@@ -1454,18 +1758,18 @@ def cmd_log_review(_args):
         "portfolio_net_ret_pct": round(total_net_pnl / total_cost * 100, 2) if total_cost else None,
         "fee_assumption": fee_cfg,
     }
-    print(json.dumps({
+    _emit_json({
         "ok": True,
         "profile_configured": prof["configured"],
-        "market_regime": get_market_regime(prof),
+        "market_regime": regime,
         "summary": summary,
         "records": reviewed,
-    }, ensure_ascii=False, indent=2))
+    })
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="A-Share Assistant Unified CLI v3.5")
+    parser = argparse.ArgumentParser(description="A-Share Assistant Unified CLI v3.6")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("profile-show", help="查看当前个人策略档案、可选风格与首次引导问题")
@@ -1507,7 +1811,8 @@ def main():
     p_scan.add_argument("--industry-cap", type=int, default=None)
     p_scan.add_argument("--exclude-industries", type=str, default=None)
     p_scan.add_argument("--prefer-industries", type=str, default=None)
-    p_scan.add_argument("--no-regime", dest="respect_regime", action="store_false", default=None)
+    p_scan.add_argument("--respect-regime", dest="respect_regime", action="store_true", default=None)
+    p_scan.add_argument("--no-regime", dest="respect_regime", action="store_false")
 
     p_add = sub.add_parser("log-add", help="添加股票到观察账本")
     p_add.add_argument("code")
@@ -1517,6 +1822,18 @@ def main():
     p_add.add_argument("--stop-loss", type=float, default=None)
     p_add.add_argument("--target-price", type=float, default=None)
     p_add.add_argument("--reason", default="")
+
+    p_upd = sub.add_parser("log-update", help="更新某条观察中记录（止损价/目标价/手数/备注）")
+    p_upd.add_argument("--id", type=int, default=None)
+    p_upd.add_argument("--code", default=None)
+    p_upd.add_argument("--price", type=float, default=None)
+    p_upd.add_argument("--lots", type=int, default=None)
+    p_upd.add_argument("--stop-loss", type=float, default=None)
+    p_upd.add_argument("--target-price", type=float, default=None)
+    p_upd.add_argument("--reason", default=None)
+
+    p_del = sub.add_parser("log-delete", help="按 ID 删除某条误记的观察记录")
+    p_del.add_argument("--id", type=int, required=True)
 
     p_close = sub.add_parser("log-close", help="结清/平仓某条观察记录")
     p_close.add_argument("--id", type=int, default=None)
@@ -1534,6 +1851,8 @@ def main():
         "diagnose": cmd_diagnose,
         "scan": cmd_scan,
         "log-add": cmd_log_add,
+        "log-update": cmd_log_update,
+        "log-delete": cmd_log_delete,
         "log-close": cmd_log_close,
         "log-review": cmd_log_review,
     }[args.cmd](args)

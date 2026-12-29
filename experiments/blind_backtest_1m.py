@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Strict 2-phase blind walk-forward test for a-share-smallcap-advisor.
-Phase 1 (`select`): truncates all price history to <= as_of_date, runs exact
-                    trend_pullback + cost + robustness + smallcap price filter,
-                    prints ZERO future data.
-Phase 2 (`evaluate`): evaluates locked picks from next trading day open / as_of close
-                      through today, including max gain, max drawdown, exit signal,
-                      and benchmark comparison.
+Strict 2-phase blind walk-forward test for a-share-smallcap-advisor (v3.6).
+Phase 1 (`select`): truncates all price history to <= as_of_date, filters stale/suspended
+                    tickers, runs trend_pullback + cost + robustness + price filter.
+                    NOTE: `get_mainboard_universe` uses current spot turnover if upstream
+                    ignores `as_of`, which is documented in the output `caveat` field.
+Phase 2 (`evaluate`): evaluates locked picks from next trading day open through today,
+                      respecting T+1 exit rule (exits execute on next trading day open).
 """
 from __future__ import annotations
 
@@ -14,17 +14,32 @@ import argparse
 import itertools
 import json
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = BASE_DIR / "scripts"
 STRATEGY_SCRIPTS = BASE_DIR / "repos" / "a-share-skill" / "a-share-strategy-mainboard-multi-swing-defensive" / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(STRATEGY_SCRIPTS))
 
 import pandas as pd
+from assistant_cli import _clean_code
 from paper_trading.market_data import MarketDataProvider
 from strategy_lab import strategy_params
 from strategy_lab.strategies import trend_pullback
+
+_THREAD_LOCAL = threading.local()
+
+
+def _get_provider() -> MarketDataProvider:
+    prov = getattr(_THREAD_LOCAL, "provider", None)
+    if prov is None:
+        prov = MarketDataProvider()
+        _THREAD_LOCAL.provider = prov
+    return prov
 
 
 def _build_param_variants(base_params: dict, grid: dict) -> list[dict]:
@@ -59,17 +74,29 @@ def _entry_consensus(df: pd.DataFrame, variants: list[dict]) -> float:
     return votes / valid if valid else 0.0
 
 
-def _scan_blind_one(provider: MarketDataProvider, code: str, as_of: str, variants: list[dict]):
+def _history_count_for(as_of: str, buffer_days: int = 120) -> int:
     try:
-        df = provider.get_history(code, count=150)
+        dt = datetime.strptime(as_of[:10], "%Y-%m-%d").date()
+        elapsed = max(0, (datetime.now().date() - dt).days)
+        return max(150, int(elapsed * 0.78) + buffer_days)
+    except ValueError:
+        return 150
+
+
+def _scan_blind_one(code: str, as_of: str, variants: list[dict], hist_count: int):
+    try:
+        df = _get_provider().get_history(code, count=hist_count)
         if df is None or df.empty:
             return None
         df = df.copy()
         df["date_str"] = pd.to_datetime(df["time"]).dt.strftime("%Y-%m-%d")
-        # STRICT TRUNCATION: drop ALL bars after as_of
         df_blind = df[df["date_str"] <= as_of].reset_index(drop=True)
         if len(df_blind) < 35:
             return None
+        last_date = datetime.strptime(str(df_blind.iloc[-1]["date_str"]), "%Y-%m-%d").date()
+        as_of_dt = datetime.strptime(as_of[:10], "%Y-%m-%d").date()
+        if (as_of_dt - last_date).days > 7:
+            return None  # Skip suspended/stale tickers
         enriched = trend_pullback(df_blind, strategy_params.TREND_PULLBACK_PARAMS)
         if enriched is None or enriched.empty:
             return None
@@ -84,7 +111,6 @@ def _scan_blind_one(provider: MarketDataProvider, code: str, as_of: str, variant
         edge_after_cost = max(score, 0.0) - strategy_params.DEFAULT_ROUNDTRIP_COST_BPS / 10000.0
         if edge_after_cost <= 0 or consensus < strategy_params.ENTRY_CONSENSUS_MIN_DEFAULT:
             return None
-        # Compute 20-day return prior to as_of (strictly historical)
         ret_20d = round((close / float(df_blind.iloc[-21]["close"]) - 1) * 100, 2) if len(df_blind) >= 21 else None
         return {
             "code": code,
@@ -102,15 +128,15 @@ def _scan_blind_one(provider: MarketDataProvider, code: str, as_of: str, variant
 
 
 def cmd_select(args):
-    provider = MarketDataProvider()
-    universe = provider.get_mainboard_universe(as_of=args.as_of, top_n=args.top_n)
+    universe = _get_provider().get_mainboard_universe(as_of=args.as_of, top_n=args.top_n)
     variants = _build_param_variants(
         strategy_params.TREND_PULLBACK_PARAMS,
         strategy_params.ROBUSTNESS_PARAM_GRID,
     )
+    hist_count = _history_count_for(args.as_of)
     hits = []
     with ThreadPoolExecutor(max_workers=10) as pool:
-        futs = [pool.submit(_scan_blind_one, provider, c, args.as_of, variants) for c in universe]
+        futs = [pool.submit(_scan_blind_one, c, args.as_of, variants, hist_count) for c in universe]
         for f in as_completed(futs):
             r = f.result()
             if r is not None:
@@ -127,6 +153,7 @@ def cmd_select(args):
                 "universe_size": len(universe),
                 "total_signals_before_price_filter": len(hits),
                 "max_price_cny": args.max_price,
+                "caveat": "Signal bars are strictly truncated to <= as_of, but upstream turnover universe uses current spot ranking if as_of is unsupported.",
                 "affordable_candidates": affordable[: args.max_buys],
             },
             ensure_ascii=False,
@@ -136,18 +163,23 @@ def cmd_select(args):
 
 
 def cmd_evaluate(args):
-    provider = MarketDataProvider()
-    codes = [c.strip() for c in args.codes.split(",") if c.strip()]
+    provider = _get_provider()
+    codes = [_clean_code(c) for c in args.codes.split(",") if c.strip()]
+    hist_count = _history_count_for(args.as_of)
     results = []
     for code in codes:
-        df = provider.get_history(code, count=150)
+        try:
+            df = provider.get_history(code, count=hist_count)
+        except Exception as exc:
+            results.append({"code": code, "error": str(exc)})
+            continue
         if df is None or df.empty:
             results.append({"code": code, "error": "no_history"})
             continue
         df = df.copy()
         df["date_str"] = pd.to_datetime(df["time"]).dt.strftime("%Y-%m-%d")
         before = df[df["date_str"] <= args.as_of]
-        after = df[df["date_str"] > args.as_of]
+        after = df[df["date_str"] > args.as_of].reset_index(drop=True)
         if before.empty or after.empty:
             results.append({"code": code, "error": "insufficient_window"})
             continue
@@ -161,19 +193,22 @@ def cmd_evaluate(args):
         max_high = float(after["high"].max())
         min_low = float(after["low"].min())
 
-        # Check if strategy exit triggered during the month
+        # Enforce A-share T+1: signal can only trigger on >= T+1 close and executes at next bar open
         enriched = trend_pullback(df, strategy_params.TREND_PULLBACK_PARAMS)
         enriched["date_str"] = pd.to_datetime(enriched["time"]).dt.strftime("%Y-%m-%d")
-        after_en = enriched[enriched["date_str"] > args.as_of]
-        exit_bars = after_en[after_en["exit"] == True]
+        after_en = enriched[enriched["date_str"] > args.as_of].reset_index(drop=True)
         first_exit = None
-        if not exit_bars.empty:
-            eb = exit_bars.iloc[0]
-            first_exit = {
-                "date": str(eb["date_str"]),
-                "close": round(float(eb["close"]), 3),
-                "ret_from_t1_open_pct": round((float(eb["close"]) / t1_open - 1) * 100, 2),
-            }
+        for idx in range(len(after_en) - 1):
+            if bool(after_en.iloc[idx].get("exit", False)):
+                exec_bar = after_en.iloc[idx + 1]
+                exec_open = float(exec_bar["open"])
+                first_exit = {
+                    "signal_date": str(after_en.iloc[idx]["date_str"]),
+                    "exec_date": str(exec_bar["date_str"]),
+                    "exec_open": round(exec_open, 3),
+                    "ret_from_t1_open_pct": round((exec_open / t1_open - 1) * 100, 2),
+                }
+                break
 
         ret_from_asof = round((latest_close / asof_close - 1) * 100, 2)
         ret_from_t1_open = round((latest_close / t1_open - 1) * 100, 2)
@@ -207,11 +242,10 @@ def cmd_evaluate(args):
     total_cost = round(sum(r["one_lot_cost_cny"] for r in valid), 2) if valid else 0.0
     total_pnl = round(sum(r["one_lot_pnl_cny"] for r in valid), 2) if valid else 0.0
 
-    # Also check benchmark sh000001 and sh000300 via akshare/provider if available
     benchmarks = {}
     for bcode, bname in [("sh000001", "上证指数"), ("sh000300", "沪深300")]:
         try:
-            bdf = provider.get_history(bcode, count=60)
+            bdf = provider.get_history(bcode, count=hist_count)
             if bdf is not None and not bdf.empty:
                 bdf["date_str"] = pd.to_datetime(bdf["time"]).dt.strftime("%Y-%m-%d")
                 b_before = bdf[bdf["date_str"] <= args.as_of]
@@ -254,17 +288,18 @@ def cmd_evaluate(args):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser()
+    default_as_of = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    parser = argparse.ArgumentParser(description="2-phase blind walk-forward test (v3.6)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p1 = sub.add_parser("select")
-    p1.add_argument("--as-of", default="2026-11-20")
+    p1.add_argument("--as-of", default=default_as_of)
     p1.add_argument("--top-n", type=int, default=120)
     p1.add_argument("--max-price", type=float, default=80.0)
     p1.add_argument("--max-buys", type=int, default=8)
 
     p2 = sub.add_parser("evaluate")
-    p2.add_argument("--as-of", default="2026-11-20")
+    p2.add_argument("--as-of", default=default_as_of)
     p2.add_argument("--codes", required=True)
 
     args = parser.parse_args()

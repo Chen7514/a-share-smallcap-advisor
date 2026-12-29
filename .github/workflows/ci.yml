@@ -6,15 +6,30 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   smoke-check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Compile Python scripts
         run: |
@@ -23,72 +38,22 @@ jobs:
             scripts/mcp_server.py \
             scripts/prompt_exporter.py \
             experiments/blind_backtest_1m.py \
-            experiments/walkforward_1y.py
+            experiments/walkforward_1y.py \
+            tests/test_assistant_cli.py \
+            tests/test_mcp_and_exporter.py
 
-      - name: Check setup.sh syntax
+      - name: Check setup.sh syntax (Linux)
+        if: runner.os == 'Linux'
         run: bash -n setup.sh
 
-      - name: Validate requirements and installer checks
+      - name: Check setup.ps1 syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          reqs = Path("requirements.txt").read_text(encoding="utf-8")
-          assert any(ln.strip().lower().startswith("mytt") for ln in reqs.splitlines()), "MyTT missing from requirements.txt"
-          ps1 = Path("setup.ps1").read_text(encoding="utf-8-sig")
-          assert '-join "`n"' in ps1, "setup.ps1 must join MCP output before -notmatch"
-          print("requirements.txt & setup.ps1 checks OK")
-          PY
-
-      - name: Validate CLI input guards and prompt_exporter flags
-        run: |
-          python - <<'PY'
-          import json, subprocess, sys
-          # Invalid profile values must fail non-zero and return ok: false
-          p = subprocess.run(
-              [sys.executable, "scripts/assistant_cli.py", "profile-set", "--budget", "-100"],
-              text=True, capture_output=True,
-          )
-          assert p.returncode != 0, f"Expected non-zero exit for negative budget, got {p.returncode}"
-          assert json.loads(p.stdout).get("ok") is False
-
-          # Invalid stock code must fail fast non-zero
-          p2 = subprocess.run(
-              [sys.executable, "scripts/assistant_cli.py", "diagnose", "abc"],
-              text=True, capture_output=True,
-          )
-          assert p2.returncode != 0, f"Expected non-zero exit for invalid code, got {p2.returncode}"
-          assert json.loads(p2.stdout).get("ok") is False
-
-          # prompt_exporter must accept --no-clipboard before and after every subcommand
-          for argv in [
-              ["--no-clipboard", "market"],
-              ["market", "--no-clipboard"],
-              ["--no-clipboard", "scan"],
-              ["scan", "--no-clipboard"],
-              ["--no-clipboard", "diagnose", "000001"],
-              ["diagnose", "000001", "--no-clipboard"],
-              ["--no-clipboard", "log-review"],
-              ["log-review", "--no-clipboard"],
-          ]:
-              chk = subprocess.run(
-                  [sys.executable, "-c",
-                   "import sys; sys.path.insert(0, 'scripts'); import prompt_exporter as pe; "
-                   "p = pe.build_parser(); a = p.parse_args(sys.argv[1:]); "
-                   "assert (a.no_clipboard_root or getattr(a, 'no_clipboard_sub', False)) is True",
-                   *argv],
-                  text=True, capture_output=True,
-              )
-              assert chk.returncode == 0, f"Flag parse failed for {argv}: {chk.stderr}"
-
-          # Offline parser check for Sina industry fallback HTML
-          sys.path.insert(0, "scripts")
-          import assistant_cli as cli
-          sample_html = "<title>平安银行(000001)相关资料_新浪财经</title><tr><td>所属行业板块</td><td><a href='#'>银行</a></td></tr>"
-          assert cli._parse_sina_industry_html(sample_html) == ("平安银行", "银行")
-          empty_html = "<title>测试股(000002)相关资料</title><tr><td>所属行业板块</td><td>--</td></tr>"
-          assert cli._parse_sina_industry_html(empty_html) == ("测试股", "")
-          print("CLI guards, prompt_exporter flags & Sina parser OK")
-          PY
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("setup.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { throw "setup.ps1 parse errors: $($errors -join '; ')" }
+          Write-Host "setup.ps1 AST OK"
 
       - name: Validate JSON files
         run: |
@@ -96,38 +61,5 @@ jobs:
           python -c "import json; d = json.load(open('glama.json', encoding='utf-8')); assert isinstance(d.get('maintainers'), list) and d['maintainers']"
           python -c "import json; p = json.load(open('config/user_profile.example.json', encoding='utf-8')); assert p.get('configured') is False and 'budget_cny' in p"
 
-      - name: Smoke test MCP stdio server handshake and handlers
-        run: |
-          python - <<'PY'
-          import json, subprocess, sys
-          reqs = [
-              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
-              {"jsonrpc": "2.0", "method": "notifications/initialized"},
-              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-              {"jsonrpc": "2.0", "id": 3, "method": "resources/list"},
-              {"jsonrpc": "2.0", "id": 4, "method": "prompts/list"},
-              {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ashare_profile_get", "arguments": {}}},
-              {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "ashare_log_review", "arguments": {}}},
-              {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "ashare_log_close", "arguments": {}}},
-          ]
-          payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
-          proc = subprocess.run(
-              [sys.executable, "scripts/mcp_server.py"],
-              input=payload,
-              text=True,
-              capture_output=True,
-              check=True,
-          )
-          lines = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
-          assert len(lines) == 7, f"Expected 7 responses, got {len(lines)}"
-          assert lines[0]["result"].get("instructions"), "Server instructions missing from initialize response"
-          tools = lines[1]["result"]["tools"]
-          assert len(tools) == 8
-          assert all(isinstance(t.get("annotations", {}).get("readOnlyHint"), bool) for t in tools), "Missing readOnlyHint annotations"
-          assert lines[2]["result"]["resources"] == []
-          assert lines[3]["result"]["prompts"] == []
-          assert lines[4]["result"]["isError"] is False
-          assert lines[5]["result"]["isError"] is False
-          assert lines[6]["result"]["isError"] is True
-          print("MCP CI handshake & 8-tool handlers OK")
-          PY
+      - name: Run zero-network unit test suite
+        run: python -m unittest discover -s tests -v

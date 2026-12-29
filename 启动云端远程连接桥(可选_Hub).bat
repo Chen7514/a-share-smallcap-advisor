@@ -21,6 +21,6 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
-npx -y gemini-local-master-hub
+call npx -y gemini-local-master-hub
 echo.
 pause
