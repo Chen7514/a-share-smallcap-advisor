@@ -54,4 +54,7 @@ jobs:
           python -c "import json; p = json.load(open('config/user_profile.example.json', encoding='utf-8')); assert p.get('configured') is False and 'budget_cny' in p"
 
       - name: Run zero-network unit test suite
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: python -m unittest discover -s tests -v
