@@ -32,15 +32,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Compile Python scripts
-        run: |
-          python -m py_compile \
-            scripts/assistant_cli.py \
-            scripts/mcp_server.py \
-            scripts/prompt_exporter.py \
-            experiments/blind_backtest_1m.py \
-            experiments/walkforward_1y.py \
-            tests/test_assistant_cli.py \
-            tests/test_mcp_and_exporter.py
+        run: python -m py_compile scripts/assistant_cli.py scripts/mcp_server.py scripts/prompt_exporter.py experiments/blind_backtest_1m.py experiments/walkforward_1y.py tests/test_assistant_cli.py tests/test_mcp_and_exporter.py
 
       - name: Check setup.sh syntax (Linux)
         if: runner.os == 'Linux'
