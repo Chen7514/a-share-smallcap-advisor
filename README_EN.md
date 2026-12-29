@@ -1,6 +1,6 @@
 # a-share-smallcap-advisor
 
-**AI-agnostic China A-share stock analysis toolkit & zero-dependency MCP server (`v3.5`)**
+**Zero LLM API keys · More than raw data · Built-in personalized risk engine & paper-trading journal · Free web AIs + zero-dep stdio MCP (`v3.5`)**
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
@@ -33,6 +33,15 @@
 1. **No hallucinated stock prices or financials**: Local Python scripts fetch real quotes, the latest 4 quarters of financial statements, 90-day lockup expirations, and shareholder changes before handing data to any LLM.
 2. **Works with any AI**: Supports **clipboard copy-paste mode** (Kimi, DeepSeek, Doubao, Qwen, ChatGPT, Gemini), a **zero-dependency stdio MCP server** (Cherry Studio, Cursor, Trae, Windsurf, Claude Desktop, Cline, Kimi Code), and **standard `SKILL.md` / `AGENTS.md`**.
 3. **Zero paid API keys**: Relies purely on free public A-share data sources with built-in risk controls tailored for small-capital beginners.
+4. **Resilient multi-source industry lookup**: Falls back automatically from Eastmoney to Sina and CNINFO with a 30-day local cache so sector exclusions/preferences keep working even when a single upstream endpoint drops connections.
+
+### How Is This Different?
+
+| Approach | Paid LLM API Key | Free Web AIs (Kimi / ChatGPT / Gemini) | Built-in Risk Engine & Journal | Setup |
+| :--- | :--- | :--- | :--- | :--- |
+| Raw data-only A-share MCPs | Depends on client | No copy-paste workflow | No (raw quotes only; LLM improvises rules) | Medium |
+| Heavy multi-agent frameworks (e.g. TradingAgents) | Required | No | Research-focused; heavier deployment | High |
+| **a-share-smallcap-advisor** | **Not required ($0)** | **Native 1-click prompt export** | **HS300 3-tier light + 6 styles + anti-chase + 4Q audit + fee-aware journal** | **Low** |
 
 ---
 

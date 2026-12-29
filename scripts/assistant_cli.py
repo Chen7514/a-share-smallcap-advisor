@@ -10,6 +10,7 @@ Features:
 - Profile-aware stop-loss, trailing take-profit, cooldown & fee deduction in `log-add` / `log-review`
 """
 import argparse
+import html
 import json
 import math
 import os
@@ -27,6 +28,8 @@ STRATEGY_DIR = BASE_DIR / "repos" / "a-share-skill" / "a-share-strategy-mainboar
 STRATEGY_SCRIPTS = STRATEGY_DIR / "scripts"
 JOURNAL_FILE = BASE_DIR / "journal" / "observation_log.json"
 PROFILE_FILE = BASE_DIR / "config" / "user_profile.json"
+SECTOR_CACHE_FILE = BASE_DIR / "cache" / "sector_info_cache.json"
+SECTOR_CACHE_TTL_SEC = 30 * 86400
 
 # Default A-share fee rates for small-capital realism (set commission_min_cny=0 if 免五 is enabled)
 DEFAULT_FEE_CONFIG = {
@@ -326,28 +329,183 @@ def _summarize_sector_error(raw_err: str) -> str:
     return summary[:120] + ("..." if len(summary) > 120 else "")
 
 
+def _clean_sector_value(val: str | None) -> str:
+    s = html.unescape(re.sub(r"<[^>]+>", "", str(val or ""))).strip()
+    if s in ("", "-", "--", "—", "暂无", "未知", "None", "null"):
+        return ""
+    return s
+
+
+def _parse_sina_industry_html(html_text: str) -> tuple[str, str]:
+    """Parse stock short name and industry from Sina CorpOtherInfo HTML page."""
+    text = str(html_text or "")
+    t_match = re.search(r"<title>([^<(]+)\(", text)
+    name = _clean_sector_value(t_match.group(1)) if t_match else ""
+    i_match = re.search(r"所属行业板块.*?<td[^>]*>(.*?)</td>", text, re.S)
+    industry = _clean_sector_value(i_match.group(1)) if i_match else ""
+    return name, industry
+
+
+def _fetch_sina_sector_one(code: str, timeout: int = 8) -> dict | None:
+    try:
+        import requests
+
+        url = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpOtherInfo/stockid/{code}/menu_num/5.phtml"
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+        if resp.status_code != 200:
+            return None
+        html_text = resp.content.decode("gb18030", errors="replace")
+        name, industry = _parse_sina_industry_html(html_text)
+        if name or industry:
+            return {"name": name, "industry": industry}
+    except Exception:
+        pass
+    return None
+
+
+def _fetch_cninfo_sector_one(code: str) -> dict | None:
+    try:
+        import akshare as ak
+
+        df = ak.stock_profile_cninfo(symbol=code)
+        if df is not None and not df.empty:
+            row = df.iloc[0]
+            name = _clean_sector_value(row.get("A股简称"))
+            industry = _clean_sector_value(row.get("所属行业"))
+            if name or industry:
+                return {"name": name, "industry": industry}
+    except Exception:
+        pass
+    return None
+
+
+def _load_sector_cache() -> dict:
+    if not SECTOR_CACHE_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(SECTOR_CACHE_FILE.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_sector_cache(cache: dict) -> None:
+    try:
+        SECTOR_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SECTOR_CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
-    meta = {"sector_ok": True, "sector_error": None}
+    """Multi-source stock name & industry resolver: Cache -> Eastmoney -> Sina -> CNINFO -> A-code name cache."""
+    codes = [str(c).zfill(6) for c in dict.fromkeys(codes) if c]
     if not codes:
-        return {}, meta
-    res = run_py(DATA_DIR / "scripts" / "fetch_sector_info.py", codes + ["--no-concepts", "--json"], DATA_DIR, 45)
-    out = {}
-    if res.get("ok") and isinstance(res.get("data"), dict):
-        rows = res["data"].get("data", [])
-        if rows:
+        return {}, {
+            "sector_ok": True,
+            "sector_error": None,
+            "sector_sources": [],
+            "fallback_used": False,
+            "fallback_note": None,
+        }
+
+    now_ts = datetime.now().timestamp()
+    cache = _load_sector_cache()
+    cache_dirty = False
+    out: dict[str, dict] = {}
+    sources_used: set[str] = set()
+    primary_error: str | None = None
+
+    # Layer 0: 30-day persistent local cache
+    for c in codes:
+        entry = cache.get(c)
+        if isinstance(entry, dict) and entry.get("industry"):
+            age = now_ts - float(entry.get("ts", 0))
+            if 0 <= age < SECTOR_CACHE_TTL_SEC:
+                out[c] = {
+                    "name": str(entry.get("name") or ""),
+                    "industry": str(entry.get("industry") or ""),
+                }
+                sources_used.add("cache")
+
+    # Layer 1: Eastmoney primary source
+    need_em = [c for c in codes if not out.get(c, {}).get("industry")]
+    if need_em:
+        res = run_py(DATA_DIR / "scripts" / "fetch_sector_info.py", need_em + ["--no-concepts", "--json"], DATA_DIR, 45)
+        if res.get("ok") and isinstance(res.get("data"), dict):
+            rows = res["data"].get("data", [])
+            em_hit = False
             for row in rows:
                 c = str(row.get("code", "")).zfill(6)
-                if row.get("name") or row.get("industry"):
-                    out[c] = {"name": row.get("name") or "", "industry": row.get("industry") or ""}
+                name = _clean_sector_value(row.get("name"))
+                ind = _clean_sector_value(row.get("industry"))
+                if name or ind:
+                    out.setdefault(c, {"name": "", "industry": ""})
+                    if name and not out[c]["name"]:
+                        out[c]["name"] = name
+                    if ind:
+                        out[c]["industry"] = ind
+                        cache[c] = {"name": out[c]["name"], "industry": ind, "source": "eastmoney", "ts": now_ts}
+                        cache_dirty = True
+                        em_hit = True
+            if em_hit:
+                sources_used.add("eastmoney")
+            elif not rows:
+                primary_error = "行业接口返回空数据"
+            else:
+                first_err = next((str(r.get("error")) for r in rows if r.get("error")), "")
+                if first_err:
+                    primary_error = _summarize_sector_error(first_err)
         else:
-            meta["sector_ok"] = False
-            meta["sector_error"] = "行业接口返回空数据"
-    else:
-        meta["sector_ok"] = False
-        meta["sector_error"] = _summarize_sector_error(res.get("error") or "行业接口请求失败")
+            primary_error = _summarize_sector_error(res.get("error") or "东财行业接口请求失败")
 
-    missing = [c for c in codes if not out.get(c, {}).get("name")]
-    if missing:
+    # Layer 2: Sina CorpOtherInfo fallback (fast concurrent HTTP)
+    need_sina = [c for c in codes if not out.get(c, {}).get("industry")]
+    if need_sina:
+        sina_hit = False
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(_fetch_sina_sector_one, c): c for c in need_sina}
+            for fut in as_completed(futs):
+                c = futs[fut]
+                info = fut.result()
+                if not info:
+                    continue
+                out.setdefault(c, {"name": "", "industry": ""})
+                if info.get("name") and not out[c]["name"]:
+                    out[c]["name"] = info["name"]
+                if info.get("industry"):
+                    out[c]["industry"] = info["industry"]
+                    cache[c] = {"name": out[c]["name"], "industry": info["industry"], "source": "sina", "ts": now_ts}
+                    cache_dirty = True
+                    sina_hit = True
+        if sina_hit:
+            sources_used.add("sina_fallback")
+
+    # Layer 3: CNINFO fallback via AkShare
+    need_cninfo = [c for c in codes if not out.get(c, {}).get("industry")]
+    if need_cninfo:
+        cninfo_hit = False
+        for c in need_cninfo:
+            info = _fetch_cninfo_sector_one(c)
+            if not info:
+                continue
+            out.setdefault(c, {"name": "", "industry": ""})
+            if info.get("name") and not out[c]["name"]:
+                out[c]["name"] = info["name"]
+            if info.get("industry"):
+                out[c]["industry"] = info["industry"]
+                cache[c] = {"name": out[c]["name"], "industry": info["industry"], "source": "cninfo", "ts": now_ts}
+                cache_dirty = True
+                cninfo_hit = True
+        if cninfo_hit:
+            sources_used.add("cninfo_fallback")
+
+    if cache_dirty:
+        _save_sector_cache(cache)
+
+    # Layer 4: Name-only fallback (existing A-code name cache)
+    missing_name = [c for c in codes if not out.get(c, {}).get("name")]
+    if missing_name:
         try:
             cache_file = BASE_DIR / "cache" / "a_code_name.json"
             code_map = None
@@ -361,12 +519,37 @@ def fetch_names_with_meta(codes: list[str]) -> tuple[dict[str, dict], dict]:
                 code_map = {str(r["code"]).zfill(6): str(r["name"]) for _, r in df.iterrows()}
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_text(json.dumps(code_map, ensure_ascii=False), encoding="utf-8")
-            for c in missing:
+            for c in missing_name:
                 if c in code_map:
                     out.setdefault(c, {"name": "", "industry": ""})
                     out[c]["name"] = code_map[c]
         except Exception:
             pass
+
+    filled_count = sum(1 for c in codes if out.get(c, {}).get("industry"))
+    fallback_sources = [s for s in ("sina_fallback", "cninfo_fallback") if s in sources_used]
+    fallback_used = bool(fallback_sources)
+    fallback_note = None
+    if fallback_used and primary_error:
+        fallback_note = f"东财行业接口暂不可用，已自动切换至兜底数据源（{'+'.join(fallback_sources)}）并写入本地缓存。"
+
+    if filled_count == len(codes):
+        sector_ok = True
+        sector_error = None
+    elif filled_count > 0:
+        sector_ok = True
+        sector_error = primary_error
+    else:
+        sector_ok = False
+        sector_error = primary_error or "东财/新浪/巨潮行业接口均未返回数据"
+
+    meta = {
+        "sector_ok": sector_ok,
+        "sector_error": sector_error,
+        "sector_sources": sorted(sources_used),
+        "fallback_used": fallback_used,
+        "fallback_note": fallback_note,
+    }
     return out, meta
 
 
@@ -667,7 +850,7 @@ def cmd_diagnose(args):
         dq_warnings.append(news.get("warning") or "新闻/公告源抓取失败")
     elif news.get("data_quality") == "partial":
         dq_warnings.append(news.get("warning"))
-    if not sector_meta.get("sector_ok") and not info.get("industry"):
+    if not info.get("industry"):
         dq_warnings.append(f"行业信息抓取失败（{sector_meta.get('sector_error') or '未知错误'}）")
 
     res = {
@@ -677,6 +860,8 @@ def cmd_diagnose(args):
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "data_quality": {
             "status": "degraded" if dq_warnings else "ok",
+            "sector_sources": sector_meta.get("sector_sources", []),
+            "sector_fallback_note": sector_meta.get("fallback_note"),
             "warnings": dq_warnings,
         },
         "quote": quote,
@@ -917,6 +1102,8 @@ def cmd_scan(args):
         "data_quality": {
             "status": "degraded" if dq_warnings else "ok",
             "industry_data_ok": industry_data_ok,
+            "sector_sources": sector_meta.get("sector_sources", []),
+            "sector_fallback_note": sector_meta.get("fallback_note"),
             "sector_error": sector_meta.get("sector_error"),
             "unknown_industry_candidates": unknown_ind_count,
             "warnings": dq_warnings,

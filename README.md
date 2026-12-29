@@ -1,8 +1,8 @@
 # a-share-smallcap-advisor
 
-**面向小资金与新手观察期的 A 股稳健分析工具 & 通用 AI Skill（v3.5）**
+**无需 LLM API Key · 不只是查数据 · 自带个性化风控与模拟账本 · 网页版 AI 与本地 MCP 双栖（v3.5）**
 
-*Free A-share market-regime filter, anti-chasing screener, 4-quarter fundamental risk audit, and paper-trading journal — works with **any AI** (Kimi, DeepSeek, Doubao, Qwen, Cherry Studio, Cursor, Trae, Claude, ChatGPT, Gemini).*
+*Zero LLM API keys · More than raw data · Built-in personalized risk engine & paper-trading journal — works with **free web AIs** (Kimi, DeepSeek, Doubao, Qwen, ChatGPT, Gemini) and **zero-dep local MCP** (Cherry Studio, Cursor, Trae, Claude Desktop, Kimi Code).*
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
@@ -35,6 +35,14 @@
 用 AI 分析 A 股通常有两个痛点：
 1. **大模型容易编造股价和财报** —— 本项目先由本地 Python 脚本抓取真实行情、近 4 期财报、解禁与增减持数据，再交给 AI 解读与联网核查。
 2. **很多 Skill 只绑定单一平台** —— 本项目采用**AI 无关架构**，同时提供 **通用剪贴板模式 + 零依赖标准 MCP + 通用 Skill/AGENTS.md + 可选云端桥接**，无论你用什么 AI 都能直接上手。
+
+### 和常见 A 股 AI 工具有什么区别？
+
+| 方案类型 | LLM API Key 成本 | 网页版 AI（Kimi / 豆包等） | 内置风控与模拟账本 | 上手门槛 |
+| :--- | :--- | :--- | :--- | :--- |
+| 纯数据型 A 股 MCP（如各类 AKShare 封装） | 需依赖 MCP 客户端 | 不支持直接复制投喂 | 无（只透传行情，买卖靠 AI 临场发挥） | 中 |
+| 重型多 Agent 投研框架（如 TradingAgents 类） | 需自备付费 API Key | 不支持 | 偏研究辩论，需自行搭建配置 | 较高 |
+| **本项目 a-share-smallcap-advisor** | **零成本（无需 API Key）** | **原生支持一键复制提示词** | **自带红黄绿灯 + 6 套策略 + 防追高 + 财报排雷 + 含费账本** | **低（双击即用）** |
 
 ---
 
@@ -94,7 +102,7 @@ chmod +x setup.sh
 | :--- | :--- |
 | **首次定制专属策略** | 支持 6 种内置策略风格：保守低波型、稳健趋势型、超跌低吸型、波段动量型、强势轮动型、激进龙头型，随时可重新配置 |
 | **沪深 300 三档红黄绿灯** | 绿灯（≥ MA20）按你的基础仓位；黄灯（< MA20 但守住 MA60 且 MA20 未下行）减半防守；红灯按风格空仓休息或超跌轻仓试错 |
-| **动态分仓与行业定制** | 按你的总资金和仓位自动换算建议手数与股价上限，支持排除不想碰的行业、优先关注偏好行业，并可自定义同行业最多只数 |
+| **动态分仓与行业定制** | 按你的总资金和仓位自动换算建议手数与股价上限，支持排除不想碰的行业、优先关注偏好行业，并可自定义同行业最多只数；行业接口采用 东财 → 新浪 → 巨潮 多源兜底 + 30 天本地缓存，防止单源断连导致过滤失效 |
 | **防追高与三池分流** | 严格买点池、防追高降级池（等回踩不追）、临近买点蓄势池；阈值跟随你的策略风格自动调整 |
 | **近 4 期财报与事件排雷** | 营收/归母净利同比、扣非净利、ROE、资产负债率 + 自动财务红灯 + 未来 90 天解禁 + 近 90 天股东增减持 |
 | **模拟账本与离场优先级** | 个人硬止损 > 移动止盈 > 当前策略离场信号；止损冷静期与券商手续费（支持免五）均跟随你的档案 |

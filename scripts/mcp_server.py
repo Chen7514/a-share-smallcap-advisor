@@ -311,7 +311,7 @@ def handle_message(msg: dict[str, Any]) -> None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "a-share-assistant",
-                    "version": "3.5.1",
+                    "version": "3.5.2",
                 },
             },
         })

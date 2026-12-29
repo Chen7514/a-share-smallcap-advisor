@@ -79,7 +79,15 @@ jobs:
                   text=True, capture_output=True,
               )
               assert chk.returncode == 0, f"Flag parse failed for {argv}: {chk.stderr}"
-          print("CLI guards & prompt_exporter flags OK")
+
+          # Offline parser check for Sina industry fallback HTML
+          sys.path.insert(0, "scripts")
+          import assistant_cli as cli
+          sample_html = "<title>平安银行(000001)相关资料_新浪财经</title><tr><td>所属行业板块</td><td><a href='#'>银行</a></td></tr>"
+          assert cli._parse_sina_industry_html(sample_html) == ("平安银行", "银行")
+          empty_html = "<title>测试股(000002)相关资料</title><tr><td>所属行业板块</td><td>--</td></tr>"
+          assert cli._parse_sina_industry_html(empty_html) == ("测试股", "")
+          print("CLI guards, prompt_exporter flags & Sina parser OK")
           PY
 
       - name: Validate JSON files
