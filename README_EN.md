@@ -11,6 +11,7 @@
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest"><img src="https://img.shields.io/github/v/release/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=2563EB" alt="Latest Release" /></a>
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-chen7514-a-share-smallcap-advisor-52fcb507"><img src="https://mcp-index.tensorblock.co/v1/servers/github-chen7514-a-share-smallcap-advisor-52fcb507/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
+  <a href="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor"><img src="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor/badges/score.svg" alt="Glama MCP Score" /></a>
 </p>
 
 <p><a href="./README.md">中文</a> · <strong>English</strong></p>
@@ -81,6 +82,18 @@ docker run -i --rm a-share-smallcap-advisor
 | `ashare_log_add` | Add a stock to the local paper-trading journal (stop-loss % and cooldown follow the user's profile) |
 | `ashare_log_review` | Review gross & fee-adjusted net returns, trailing take-profit, and stop-loss / exit alerts |
 | `ashare_log_close` | Close a paper-trading record and archive realized P&L |
+
+---
+
+## Glama MCP Directory
+
+This server is listed on [Glama](https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor), where you can:
+- Browse all 8 exposed MCP tools and review its quality score
+- Test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
+
+<a href="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor/badge" alt="a-share-smallcap-advisor MCP server" />
+</a>
 
 ---
 

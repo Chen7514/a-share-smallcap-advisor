@@ -13,6 +13,7 @@
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/releases/latest"><img src="https://img.shields.io/github/v/release/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=2563EB" alt="Latest Release" /></a>
   <a href="https://github.com/Chen7514/a-share-smallcap-advisor/stargazers"><img src="https://img.shields.io/github/stars/Chen7514/a-share-smallcap-advisor?style=flat-square&amp;color=F59E0B" alt="GitHub Stars" /></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-chen7514-a-share-smallcap-advisor-52fcb507"><img src="https://mcp-index.tensorblock.co/v1/servers/github-chen7514-a-share-smallcap-advisor-52fcb507/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
+  <a href="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor"><img src="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor/badges/score.svg" alt="Glama MCP Score" /></a>
 </p>
 
 <p><strong>中文</strong> · <a href="./README_EN.md">English</a></p>
@@ -170,6 +171,18 @@ python experiments/walkforward_1y.py --start-date 2025-12-01 --top-n 150
   无需修改源码：在首次引导向导中选择「是（免五）」，或直接运行 `python scripts/assistant_cli.py profile-set --commission-min 0`（也可以在 MCP 对话中让 AI 调用 `ashare_profile_set` 设置 `commission_min=0`）。
 - **隐私数据会上传到 GitHub 吗？**
   不会。`.gitignore` 已默认忽略 `journal/observation_log.json`、`cache/`、`exports/`、`.venv/` 以及所有包含本机绝对路径的自动生成配置。
+
+---
+
+## Glama MCP 目录与在线检测
+
+本项目已收录至 [Glama MCP Directory](https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor)，你可以在安装前直接：
+- 浏览全部 8 个 MCP 工具的参数说明并查看质量评分
+- 使用 [MCP Inspector](https://glama.ai/mcp/inspector) 在线测试服务
+
+<a href="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/Chen7514/a-share-smallcap-advisor/badge" alt="a-share-smallcap-advisor MCP server" />
+</a>
 
 ---
 
