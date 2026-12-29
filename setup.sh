@@ -5,7 +5,7 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONUTF8=1
 
 echo "=================================================="
-echo " A-Share Smallcap Advisor (v3.5) Setup"
+echo " A-Share Smallcap Advisor (v3.6) Setup"
 echo " Install Dir: $INSTALL_DIR"
 echo "=================================================="
 
@@ -23,7 +23,7 @@ PY
 
 mkdir -p "$INSTALL_DIR/config" "$INSTALL_DIR/journal" "$INSTALL_DIR/cache" "$INSTALL_DIR/data" "$INSTALL_DIR/exports"
 if [ ! -f "$INSTALL_DIR/journal/observation_log.json" ]; then
-  printf '[]' > "$INSTALL_DIR/journal/observation_log.json"
+  printf '[]\n' > "$INSTALL_DIR/journal/observation_log.json"
 fi
 
 VENV_DIR="$INSTALL_DIR/.venv"
@@ -36,8 +36,8 @@ else
 fi
 
 echo "[2/4] Installing dependencies (Tsinghua mirror -> PyPI fallback) ..."
-"$VENV_PY" -m pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple --quiet || true
-if ! "$VENV_PY" -m pip install -r "$INSTALL_DIR/requirements.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple; then
+"$VENV_PY" -m pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 15 --retries 2 --quiet || true
+if ! "$VENV_PY" -m pip install -r "$INSTALL_DIR/requirements.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 15 --retries 2; then
   echo "[INFO] Mirror failed, falling back to official PyPI ..."
   "$VENV_PY" -m pip install -r "$INSTALL_DIR/requirements.txt"
 fi
@@ -52,7 +52,7 @@ venv_py = sys.argv[2]
 
 skill_src = install_dir / "SKILL.md"
 skill_out = install_dir / "SKILL_通用AI指令.md"
-skill_text = skill_src.read_text(encoding="utf-8").replace("__INSTALL_DIR__", str(install_dir))
+skill_text = skill_src.read_text(encoding="utf-8").replace("__INSTALL_DIR__", str(install_dir)).replace("\\", "/")
 skill_out.write_text(skill_text, encoding="utf-8")
 
 skill_zip = install_dir / "a-share-smallcap-advisor-skill.zip"
@@ -69,16 +69,27 @@ mcp_cfg = {
     }
 }
 (install_dir / "mcp_config.local.json").write_text(
-    json.dumps(mcp_cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+    json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
 )
 PY
 
 echo "[4/4] Running dependency, CLI & MCP smoke checks ..."
-"$VENV_PY" -c "import MyTT, akshare, pandas, numpy"
+"$VENV_PY" -c "import MyTT, akshare, pandas, numpy, requests, bs4, lxml"
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" --help >/dev/null
 "$VENV_PY" "$INSTALL_DIR/scripts/assistant_cli.py" log-review >/dev/null
-printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' \
-  | "$VENV_PY" "$INSTALL_DIR/scripts/mcp_server.py" | grep -q "ashare_profile_get"
+"$VENV_PY" - "$INSTALL_DIR/scripts/mcp_server.py" <<'PY'
+import json, subprocess, sys
+reqs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+]
+p = subprocess.run([sys.executable, sys.argv[1]], input="\n".join(json.dumps(r) for r in reqs) + "\n", text=True, capture_output=True, check=True)
+lines = [json.loads(ln) for ln in p.stdout.splitlines() if ln.strip()]
+tools = [t["name"] for t in lines[1]["result"]["tools"]]
+assert len(tools) == 10, f"Expected 10 MCP tools, got {len(tools)}"
+for req in ("ashare_profile_get", "ashare_log_update", "ashare_log_delete"):
+    assert req in tools, f"Missing tool: {req}"
+PY
 
 echo ""
 echo "[DONE] Setup and smoke checks passed!"
