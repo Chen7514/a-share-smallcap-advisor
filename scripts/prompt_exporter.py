@@ -120,8 +120,18 @@ def copy_file_to_clipboard_utf8(file_path: Path) -> bool:
     return False
 
 
+def _compact_json_text(json_text: str) -> str:
+    """Minify valid JSON while keeping UTF-8 Chinese text intact to avoid web-AI input truncation."""
+    try:
+        parsed = json.loads(json_text)
+        return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except Exception:
+        return json_text
+
+
 def _build_rules_summary() -> str:
     p = load_active_profile()
+    configured = bool(p.get("configured"))
     budget = p.get("budget_cny", 15000)
     slots = p.get("slots", 3)
     style_label = p.get("style_label", "稳健趋势型")
@@ -144,26 +154,34 @@ def _build_rules_summary() -> str:
         if respect_regime
         else "已关闭（不因大盘红黄绿灯自动收紧仓位）"
     )
+    notice = (
+        ""
+        if configured
+        else "注意：当前用户尚未定制个人策略档案（configured=false），以下仅为临时参考默认参数；请在回答开头提醒用户可根据自身资金与风险偏好先配置专属档案（运行菜单 [8]），不要把默认预算或策略当作用户的真实配置。\n"
+    )
+    header = "我的专属策略档案（A股分析风控 v3.6）：\n" if configured else "临时默认参考参数（A股分析风控 v3.6）：\n"
 
     return (
-        f"我的专属策略档案（A股分析风控 v3.6）：\n"
+        f"{notice}"
+        f"{header}"
         f"- 资金与仓位：总预算 {budget:g} 元、基础 {slots} 仓、单股最高价 {max_price:g} 元、同行业最多 {ind_cap} 只。\n"
         f"- 策略风格：{style_label}（排除行业：{ex_ind}；偏好行业：{pf_ind}）。\n"
         f"- 沪深300三档红黄绿灯：{regime_str}。\n"
         f"- 防追高与风险红线：偏离MA20超过 {ma_dev:g}%、近20日涨幅超 {max_20d:g}% 或次日高开超 3% 一律不追；扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。\n"
         f"- 离场与费用：-{sl:g}%硬止损 > 移动止盈(最高浮盈>={tt:g}%且回撤>={td:g}%) > 到达目标价 > 策略离场信号；止损后 {cd} 个交易日冷静期；佣金口径：{fee_str}。\n"
-        f"- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（如 stale 快照或行业/新闻源降级，必须如实说明）；再用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。若支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        f"- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（如 stale 快照或行业/新闻源降级，必须如实说明）；再用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。大盘红黄绿灯必须严格以 JSON 中 market_regime 为准（红灯且 recommended_max_slots=0 时明确提示暂不开仓；若 JSON 缺失 market_regime，必须标注「未知/待核验」，严禁用个股均线代替大盘红黄绿灯）。防追高指标（ma20_dev_pct、gain_20d_pct）、单仓预算/手数（slot_budget_cny、base_slot_lots、regime_adjusted_lots）及参考止损价（reference_stop_loss_price）直接以 JSON 中 summary_flags 精确计算值为准；若缺少 20 日数据则标注待核验，严禁用 10 日窗口数据硬算近 20 日涨幅。若支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
     )
 
 
 def build_prompt(task_label: str, json_text: str) -> str:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    compact = _compact_json_text(json_text)
     return (
         f"请你作为我的 A 股专属分析助手，基于以下本地脚本刚刚抓取的真实数据（{ts}），"
         f"完成【{task_label}】。\n\n"
         f"{_build_rules_summary()}\n\n"
         f"以下是本地脚本输出的实时 JSON 数据：\n"
-        f"```json\n{json_text}\n```\n"
+        f"```json\n{compact}\n```\n"
     )
 
 
@@ -287,16 +305,20 @@ def _parse_int(raw: str, default: int, label: str, min_val: int = 1, max_val: in
         return default
 
 
-def _list_watching_records() -> list[dict]:
+def _list_all_records() -> list[dict]:
     if not JOURNAL_FILE.exists():
         return []
     try:
         records = json.loads(JOURNAL_FILE.read_text(encoding="utf-8"))
         if not isinstance(records, list):
             return []
-        return [r for r in records if isinstance(r, dict) and r.get("status") == "watching"]
+        return [r for r in records if isinstance(r, dict)]
     except Exception:
         return []
+
+
+def _list_watching_records() -> list[dict]:
+    return [r for r in _list_all_records() if r.get("status") == "watching"]
 
 
 def run_profile_wizard() -> bool:
@@ -440,11 +462,17 @@ def run_interactive() -> int:
             if code and name:
                 cli_args = ["log-add", f"--lots={lots}"]
                 if price_raw:
-                    cli_args.append(f"--price={_parse_float(price_raw, 0.0, '买入价', min_val=0.01, max_val=10000.0)}")
+                    price_val = _parse_float(price_raw, 0.0, "买入价", min_val=0.01, max_val=10000.0)
+                    if price_val > 0:
+                        cli_args.append(f"--price={price_val}")
                 if sl_raw:
-                    cli_args.append(f"--stop-loss={_parse_float(sl_raw, 0.0, '止损价', min_val=0.01, max_val=10000.0)}")
+                    sl_val = _parse_float(sl_raw, 0.0, "止损价", min_val=0.01, max_val=10000.0)
+                    if sl_val > 0:
+                        cli_args.append(f"--stop-loss={sl_val}")
                 if tp_raw:
-                    cli_args.append(f"--target-price={_parse_float(tp_raw, 0.0, '目标价', min_val=0.01, max_val=10000.0)}")
+                    tp_val = _parse_float(tp_raw, 0.0, "目标价", min_val=0.01, max_val=10000.0)
+                    if tp_val > 0:
+                        cli_args.append(f"--target-price={tp_val}")
                 if reason:
                     cli_args.append(f"--reason={reason}")
                 cli_args += ["--", code, name]
@@ -470,12 +498,21 @@ def run_interactive() -> int:
                 else:
                     cli_args.append(f"--code={key}")
                 if price_raw:
-                    cli_args.append(f"--price={_parse_float(price_raw, 0.0, '平仓价', min_val=0.01, max_val=10000.0)}")
+                    price_val = _parse_float(price_raw, 0.0, "平仓价", min_val=0.01, max_val=10000.0)
+                    if price_val > 0:
+                        cli_args.append(f"--price={price_val}")
                 if note:
                     cli_args.append(f"--note={note}")
                 ok, out = run_cli(cli_args)
                 print(out if ok else f"[失败] {out}")
         elif choice == "7":
+            all_recs = _list_all_records()
+            if all_recs:
+                print("\n当前账本全部记录：")
+                for r in all_recs:
+                    print(f"  [ID={r.get('id')}] {r.get('status')} {r.get('code')} {r.get('name')} 买入={r.get('entry_price')} 手数={r.get('lots')}")
+            else:
+                print("\n当前账本为空。")
             try:
                 action = input("请选择 [u] 修改观察中记录 / [d] 删除误记记录：").strip().lower()
                 rec_id = input("请输入记录 ID：").strip()
@@ -492,11 +529,17 @@ def run_interactive() -> int:
                     reason_raw = input("新理由备注（留空不改）：").strip()
                     cli_args = ["log-update", f"--id={rec_id}"]
                     if sl_raw:
-                        cli_args.append(f"--stop-loss={sl_raw}")
+                        sl_val = _parse_float(sl_raw, 0.0, "新止损价", min_val=0.01, max_val=10000.0)
+                        if sl_val > 0:
+                            cli_args.append(f"--stop-loss={sl_val}")
                     if tp_raw:
-                        cli_args.append(f"--target-price={tp_raw}")
+                        tp_val = _parse_float(tp_raw, 0.0, "新目标价", min_val=0.01, max_val=10000.0)
+                        if tp_val > 0:
+                            cli_args.append(f"--target-price={tp_val}")
                     if lots_raw:
-                        cli_args.append(f"--lots={lots_raw}")
+                        lots_val = _parse_int(lots_raw, 0, "新手数", min_val=1, max_val=100000)
+                        if lots_val > 0:
+                            cli_args.append(f"--lots={lots_val}")
                     if reason_raw:
                         cli_args.append(f"--reason={reason_raw}")
                     ok, out = run_cli(cli_args)

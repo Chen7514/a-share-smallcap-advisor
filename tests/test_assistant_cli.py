@@ -180,6 +180,26 @@ class AssistantCliTests(unittest.TestCase):
         self.assertIn("MyTT", (ROOT / "requirements.txt").read_text(encoding="utf-8"))
         self.assertTrue(math.isfinite(1.0))
 
+    def test_diagnose_summary_flags_metrics(self):
+        bars = [{"close": 10.0, "MA20": 10.0}] * 20 + [{"close": 10.5, "MA20": 10.0}]
+        q_data = {"最新价": 10.5, "涨跌幅(%)": 0.0}
+        prof = {"budget_cny": 15000.0, "slots": 3, "stop_loss_pct": 7.0, "respect_regime": True}
+        red = cli._build_diagnose_summary_flags(q_data, bars, {"light_level": "red", "recommended_max_slots": 0}, prof, 0, 0, 0, 1)
+        self.assertEqual(red["quote_price"], 10.5)
+        self.assertEqual(red["quote_change_pct"], 0.0)
+        self.assertEqual(red["ma20_dev_pct"], 5.0)
+        self.assertEqual(red["gain_20d_pct"], 5.0)
+        self.assertEqual(red["slot_budget_cny"], 5000.0)
+        self.assertEqual(red["base_slot_lots"], 4)
+        self.assertEqual(red["regime_adjusted_lots"], 0)
+        self.assertEqual(red["reference_stop_loss_price"], 9.76)
+        self.assertEqual(red["market_light_level"], "red")
+
+        # Short 10-day series must leave gain_20d_pct as None (never miscalculate from 10d)
+        short = cli._build_diagnose_summary_flags(q_data, bars[-10:], {"light_level": "green", "recommended_max_slots": 3}, prof, 0, 0, 0, 0)
+        self.assertIsNone(short["gain_20d_pct"])
+        self.assertEqual(short["regime_adjusted_lots"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

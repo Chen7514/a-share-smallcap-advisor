@@ -80,6 +80,25 @@ class McpAndExporterTests(unittest.TestCase):
         self.assertEqual(pe._parse_float("inf", 15000.0, "预算", min_val=1000.0), 15000.0)
         self.assertEqual(pe._parse_int("999", 3, "仓位", min_val=1, max_val=20), 3)
 
+    def test_prompt_exporter_compact_json_and_unconfigured_notice(self):
+        pretty = json.dumps({"name": "平安银行", "nested": {"a": 1, "b": 2}}, ensure_ascii=False, indent=2)
+        orig_loader = pe.load_active_profile
+        try:
+            pe.load_active_profile = lambda: {"configured": False}
+            prompt = pe.build_prompt("测试", pretty)
+            self.assertIn("configured=false", prompt)
+            self.assertIn("临时默认参考参数", prompt)
+            self.assertIn('{"name":"平安银行","nested":{"a":1,"b":2}}', prompt)
+
+            pe.load_active_profile = lambda: {"configured": True, "budget_cny": 30000, "slots": 4}
+            summary = pe._build_rules_summary()
+            self.assertIn("我的专属策略档案", summary)
+            self.assertNotIn("configured=false", summary)
+            self.assertIn("严禁用个股均线代替大盘红黄绿灯", summary)
+            self.assertIn("严禁用 10 日窗口数据硬算近 20 日涨幅", summary)
+        finally:
+            pe.load_active_profile = orig_loader
+
 
 if __name__ == "__main__":
     unittest.main()

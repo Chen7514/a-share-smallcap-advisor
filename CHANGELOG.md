@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [3.6.1] - 2026-12-30
+
+### Added
+- `diagnose` now fetches `market_regime` (CSI 300 3-tier light) in parallel and injects `profile_configured` + `market_regime` into the output JSON.
+- `diagnose` computes exact pre-slice metrics in `summary_flags` (`ma20_dev_pct`, `gain_20d_pct`, `slot_budget_cny`, `base_slot_lots`, `regime_adjusted_lots`, `reference_stop_loss_price`, `market_light_level`) so LLMs no longer infer 20-day gain from a 10-day window or substitute stock MAs for CSI 300.
+- Unit tests for `_build_diagnose_summary_flags`, compact JSON prompt export, and unconfigured-profile / guardrail notices (12 offline tests total).
+
+### Changed
+- `prompt_exporter.py` minifies JSON inside exported prompts (`separators=(",", ":")`, UTF-8 preserved), shrinking `diagnose 000001` prompts by ~26–34% to avoid web-AI input truncation.
+- Added explicit `configured=false` reminder and strict anti-substitution / 20d-gain guardrails to exported prompts.
+- Verified end-to-end on DeepSeek web UI with **DeepThink + Web Search** enabled.
+
+### Fixed
+- `diagnose` `summary_flags.quote_change_pct` now checks `"涨跌幅(%)"` before `"涨跌幅"` / `"change_pct"` (preserving `0.0`).
+- Interactive menu `[5]`/`[6]` no longer passes invalid `--price=0.0` / `--stop-loss=0.0` flags when input parsing fails.
+- Interactive menu `[7]` (`log-update` / `log-delete`) now lists all existing journal IDs and parses numeric units via `_parse_float` / `_parse_int`.
+
 ## [3.6.0] - 2026-12-29
 
 ### Added

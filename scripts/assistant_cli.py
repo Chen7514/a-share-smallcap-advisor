@@ -939,14 +939,86 @@ def _parse_financials_summary(fin_raw: dict) -> dict:
     return {"ok": True, "quarters": top4, "red_flags": flags}
 
 
+def _build_diagnose_summary_flags(
+    q_data: dict,
+    full_tech: list,
+    regime: dict,
+    prof: dict,
+    fin_red_flag_count: int,
+    unlocks_count: int,
+    holders_count: int,
+    warning_count: int,
+) -> dict:
+    raw_price = q_data.get("最新价") if q_data.get("最新价") is not None else q_data.get("price")
+    live_price = _to_finite_float(raw_price)
+    raw_chg = (
+        q_data.get("涨跌幅(%)")
+        if q_data.get("涨跌幅(%)") is not None
+        else (q_data.get("涨跌幅") if q_data.get("涨跌幅") is not None else q_data.get("change_pct"))
+    )
+    quote_change_pct = _to_finite_float(raw_chg)
+
+    last_bar = full_tech[-1] if (full_tech and isinstance(full_tech[-1], dict)) else {}
+    ref_price = live_price if live_price is not None else _to_finite_float(last_bar.get("close"))
+    ma20_val = _to_finite_float(last_bar.get("MA20"))
+    ma20_dev_pct = (
+        round((ref_price - ma20_val) / ma20_val * 100.0, 2)
+        if (ref_price is not None and ma20_val is not None and ma20_val > 0)
+        else None
+    )
+    gain_20d_pct = None
+    if len(full_tech) >= 21 and isinstance(full_tech[-21], dict):
+        close_20d = _to_finite_float(full_tech[-21].get("close"))
+        if ref_price is not None and close_20d is not None and close_20d > 0:
+            gain_20d_pct = round((ref_price - close_20d) / close_20d * 100.0, 2)
+
+    budget = float(prof.get("budget_cny", 15000.0))
+    slots = max(1, int(prof.get("slots", 3)))
+    stop_loss_pct = float(prof.get("stop_loss_pct", 7.0))
+    slot_budget_cny = round(budget / slots, 2)
+    base_slot_lots = (
+        int(slot_budget_cny // (ref_price * 100.0))
+        if (ref_price is not None and ref_price > 0)
+        else None
+    )
+    rec_slots = regime.get("recommended_max_slots")
+    regime_adjusted_lots = (
+        0
+        if (prof.get("respect_regime", True) and rec_slots == 0)
+        else base_slot_lots
+    )
+    reference_stop_loss_price = (
+        round(ref_price * (1.0 - stop_loss_pct / 100.0), 2)
+        if (ref_price is not None and ref_price > 0)
+        else None
+    )
+
+    return {
+        "quote_price": live_price,
+        "quote_change_pct": quote_change_pct,
+        "ma20_dev_pct": ma20_dev_pct,
+        "gain_20d_pct": gain_20d_pct,
+        "slot_budget_cny": slot_budget_cny,
+        "base_slot_lots": base_slot_lots,
+        "regime_adjusted_lots": regime_adjusted_lots,
+        "reference_stop_loss_price": reference_stop_loss_price,
+        "market_light_level": regime.get("light_level"),
+        "financial_red_flag_count": fin_red_flag_count,
+        "unlocks_90d_count": unlocks_count,
+        "holder_changes_90d_count": holders_count,
+        "warning_count": warning_count,
+    }
+
+
 def cmd_diagnose(args):
     code = _validate_code(args.code)
     _validate_range(args.news_days, "news_days", min_val=1, max_val=366)
+    prof = load_profile()
     today = datetime.now().strftime("%Y-%m-%d")
     end_90d = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
     start_90d = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
 
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         f_tech = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_technical.py", [code, "--json"], DATA_DIR, 45)
         f_fin = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_history.py", ["--financials", code, "--json"], DATA_DIR, 45)
         f_unlock = pool.submit(
@@ -973,6 +1045,7 @@ def cmd_diagnose(args):
         )
         f_names = pool.submit(fetch_names_with_meta, [code])
         f_quote = pool.submit(run_py, DATA_DIR / "scripts" / "fetch_realtime.py", ["--quote", code, "--json"], DATA_DIR, 30)
+        f_reg = pool.submit(get_market_regime, prof)
 
         tech = f_tech.result()
         fin_raw = f_fin.result()
@@ -981,9 +1054,11 @@ def cmd_diagnose(args):
         news = f_news.result()
         info_map, sector_meta = f_names.result()
         quote = f_quote.result()
+        regime = f_reg.result()
 
-    if tech.get("ok") and isinstance(tech.get("data"), list) and len(tech["data"]) > 10:
-        tech["data"] = tech["data"][-10:]
+    full_tech = tech["data"] if (tech.get("ok") and isinstance(tech.get("data"), list)) else []
+    if len(full_tech) > 10:
+        tech["data"] = full_tech[-10:]
 
     fin_summary = _parse_financials_summary(fin_raw)
 
@@ -1009,6 +1084,8 @@ def cmd_diagnose(args):
     dq_warnings = []
     if _is_bse_code(code):
         dq_warnings.append("北交所代码（8/920开头）部分上游免费接口暂未完全支持，缺失字段请以官方公告为准。")
+    if regime.get("light_level") == "unknown":
+        dq_warnings.append("沪深300红黄绿灯数据暂时未知。")
     if not quote.get("ok"):
         dq_warnings.append("实时行情抓取失败")
     if not fin_summary.get("ok"):
@@ -1030,19 +1107,25 @@ def cmd_diagnose(args):
     unlock_rows = (unlocks.get("data") or {}).get("data") if isinstance(unlocks.get("data"), dict) else (unlocks.get("data") if isinstance(unlocks.get("data"), list) else [])
     holder_rows = (holder_changes.get("data") or {}).get("data") if isinstance(holder_changes.get("data"), dict) else (holder_changes.get("data") if isinstance(holder_changes.get("data"), list) else [])
 
+    summary_flags = _build_diagnose_summary_flags(
+        q_data=q_data,
+        full_tech=full_tech,
+        regime=regime,
+        prof=prof,
+        fin_red_flag_count=len(fin_summary.get("red_flags") or []),
+        unlocks_count=len(unlock_rows) if isinstance(unlock_rows, list) else 0,
+        holders_count=len(holder_rows) if isinstance(holder_rows, list) else 0,
+        warning_count=len(dq_warnings),
+    )
+
     res = {
         "code": code,
         "name": info.get("name", ""),
         "industry": info.get("industry", ""),
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "summary_flags": {
-            "quote_price": _to_finite_float(q_data.get("最新价") or q_data.get("price")),
-            "quote_change_pct": _to_finite_float(q_data.get("涨跌幅") or q_data.get("change_pct")),
-            "financial_red_flag_count": len(fin_summary.get("red_flags") or []),
-            "unlocks_90d_count": len(unlock_rows) if isinstance(unlock_rows, list) else 0,
-            "holder_changes_90d_count": len(holder_rows) if isinstance(holder_rows, list) else 0,
-            "warning_count": len(dq_warnings),
-        },
+        "profile_configured": prof["configured"],
+        "market_regime": regime,
+        "summary_flags": summary_flags,
         "data_quality": {
             "status": "degraded" if dq_warnings else "ok",
             "sector_sources": sector_meta.get("sector_sources", []),
