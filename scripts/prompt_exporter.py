@@ -129,7 +129,51 @@ def _compact_json_text(json_text: str) -> str:
         return json_text
 
 
-def _build_rules_summary() -> str:
+def _build_output_instructions(task_kind: str) -> str:
+    if task_kind == "market":
+        return (
+            "- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（若 hot_sectors_stale=true，必须明确说明热门板块来自旧快照，不要当作实时盘面热点）；"
+            "再用通俗中文分4块输出："
+            "1. 今日大盘红黄绿灯结论（严格以 market_regime 为准，列明收盘/MA20/MA60/5日斜率/recommended_max_slots）；"
+            "2. 四大指数表现对比（引用 indices 实时快照）；"
+            "3. 热门板块解读（若 stale=true 请如实说明并用联网搜索补全当日盘面主线）；"
+            "4. 今日仓位与操作建议（明确是否建议继续运行菜单 [2] 扫描候选股）。"
+            "无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        )
+    if task_kind == "scan":
+        return (
+            "- 输出要求：请务必检查 JSON 顶层 data_quality.warnings 与 action_advice；"
+            "大盘红黄绿灯必须严格以 market_regime 为准（红灯且 recommended_max_slots=0 时明确提示暂不开仓 0 手，以下候选池仅作观察学习）；"
+            "再用通俗中文分4块输出（避免同一批股票在多块中重复罗列）："
+            "1. 大盘红黄绿灯与总体仓位结论（引用 market_regime 与 portfolio_plan）；"
+            "2. strict_buy_candidates 联网排雷与优选排名（逐只核查扣非净利/质押/重大利空，触发一票否决直接剔除；每只严格引用 JSON 中 price、dist_to_ma20_pct、prev_20d_ret_pct、suggested_lots、suggested_cost_cny、default_stop_loss）；"
+            "3. 防追高降级池（pullback_watch_demoted）与临近蓄势观察池（near_signal_watchlist）简评（两池均须覆盖，说明各自观察条件）；"
+            "4. 下一步建议（明确列出最值得先运行菜单 [3] diagnose <6位代码> 做近 4 期财报 + 90 天解禁深度核验的 Top 1–2 只股票）。"
+            "无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        )
+    if task_kind == "log_review":
+        return (
+            "- 输出要求：请务必检查 JSON 顶层 data_quality.warnings 与 market_regime；"
+            "再用通俗中文分4块输出："
+            "1. 账本总体复盘（引用 summary 毛/净收益、预估费用、胜率与当前大盘灯色）；"
+            "2. 观察中持仓逐只体检（严格按 硬止损 > 移动止盈 > 目标价 > 策略离场信号 > 继续观察 优先级给出明确动作，若支持联网搜索请顺便核查最新公告/风险）；"
+            "3. 已平仓记录与止损冷静期复盘；"
+            "4. 后续风控与操作提醒（如需平仓/修改/删除误记请提示运行菜单 [6]/[7]）。"
+            "无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        )
+    # Default: single-stock diagnose
+    return (
+        "- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（如 stale 快照或行业/新闻源降级，必须如实说明）；"
+        "再用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。"
+        "大盘红黄绿灯必须严格以 JSON 中 market_regime 为准（红灯且 recommended_max_slots=0 时明确提示暂不开仓；若 JSON 缺失 market_regime，必须标注「未知/待核验」，严禁用个股均线代替大盘红黄绿灯）。"
+        "防追高指标（ma20_dev_pct、gain_20d_pct）、单仓预算/手数（slot_budget_cny、base_slot_lots、regime_adjusted_lots）及参考止损价（reference_stop_loss_price）直接以 JSON 中 summary_flags 精确计算值为准；"
+        "若缺少 20 日数据则标注待核验，严禁用 10 日窗口数据硬算近 20 日涨幅。"
+        "若支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。"
+        "结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+    )
+
+
+def _build_rules_summary(task_kind: str = "diagnose") -> str:
     p = load_active_profile()
     configured = bool(p.get("configured"))
     budget = p.get("budget_cny", 15000)
@@ -169,28 +213,34 @@ def _build_rules_summary() -> str:
         f"- 沪深300三档红黄绿灯：{regime_str}。\n"
         f"- 防追高与风险红线：偏离MA20超过 {ma_dev:g}%、近20日涨幅超 {max_20d:g}% 或次日高开超 3% 一律不追；扣非净利为负、归母净利同比暴跌>=30%、未来90天大额解禁>10%、大股东高质押(>=50%)或ST/退市风险一票否决。\n"
         f"- 离场与费用：-{sl:g}%硬止损 > 移动止盈(最高浮盈>={tt:g}%且回撤>={td:g}%) > 到达目标价 > 策略离场信号；止损后 {cd} 个交易日冷静期；佣金口径：{fee_str}。\n"
-        f"- 输出要求：请务必检查 JSON 顶层 data_quality.warnings（如 stale 快照或行业/新闻源降级，必须如实说明）；再用通俗中文分4块输出（1.一句话结论含红黄绿灯/建议手数/金额/参考止损价；2.财报与排雷体检；3.技术面与位置；4.逻辑与催化）。大盘红黄绿灯必须严格以 JSON 中 market_regime 为准（红灯且 recommended_max_slots=0 时明确提示暂不开仓；若 JSON 缺失 market_regime，必须标注「未知/待核验」，严禁用个股均线代替大盘红黄绿灯）。防追高指标（ma20_dev_pct、gain_20d_pct）、单仓预算/手数（slot_budget_cny、base_slot_lots、regime_adjusted_lots）及参考止损价（reference_stop_loss_price）直接以 JSON 中 summary_flags 精确计算值为准；若缺少 20 日数据则标注待核验，严禁用 10 日窗口数据硬算近 20 日涨幅。若支持联网搜索，请顺便补全最新舆情、行业催化和大股东质押情况；无数据如实说明，不要编造。结尾附客观免责声明（仅供学习与模拟观察，不构成投资建议）。"
+        f"{_build_output_instructions(task_kind)}"
     )
 
 
-def build_prompt(task_label: str, json_text: str) -> str:
+def build_prompt(task_label: str, json_text: str, task_kind: str = "diagnose") -> str:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     compact = _compact_json_text(json_text)
     return (
         f"请你作为我的 A 股专属分析助手，基于以下本地脚本刚刚抓取的真实数据（{ts}），"
         f"完成【{task_label}】。\n\n"
-        f"{_build_rules_summary()}\n\n"
+        f"{_build_rules_summary(task_kind=task_kind)}\n\n"
         f"以下是本地脚本输出的实时 JSON 数据：\n"
         f"```json\n{compact}\n```\n"
     )
 
 
-def save_and_notify(task_slug: str, task_label: str, json_text: str, no_clipboard: bool = False) -> Path:
+def save_and_notify(
+    task_slug: str,
+    task_label: str,
+    json_text: str,
+    no_clipboard: bool = False,
+    task_kind: str = "diagnose",
+) -> Path:
     EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", task_slug).strip("_") or "export"
     out_path = EXPORTS_DIR / f"{safe_slug}_{ts}.txt"
-    prompt = build_prompt(task_label, json_text)
+    prompt = build_prompt(task_label, json_text, task_kind=task_kind)
     out_path.write_text(prompt, encoding="utf-8")
 
     print("\n" + "=" * 56)
@@ -211,7 +261,7 @@ def do_market(no_clipboard: bool = False) -> int:
     if not ok:
         print(f"[失败] {data}")
         return 1
-    save_and_notify("market", "今日大盘红黄绿灯与热门板块分析", data, no_clipboard=no_clipboard)
+    save_and_notify("market", "今日大盘红黄绿灯与热门板块分析", data, no_clipboard=no_clipboard, task_kind="market")
     return 0
 
 
@@ -243,7 +293,7 @@ def do_scan(
     if not ok:
         print(f"[失败] {data}")
         return 1
-    save_and_notify("scan", "个人专属策略候选股扫描与分析", data, no_clipboard=no_clipboard)
+    save_and_notify("scan", "个人专属策略候选股扫描与分析", data, no_clipboard=no_clipboard, task_kind="scan")
     return 0
 
 
@@ -254,7 +304,7 @@ def do_diagnose(code: str, no_clipboard: bool = False) -> int:
     if not ok:
         print(f"[失败] {data}")
         return 1
-    save_and_notify(f"diagnose_{code}", f"个股 {code} 全面诊断与财报排雷", data, no_clipboard=no_clipboard)
+    save_and_notify(f"diagnose_{code}", f"个股 {code} 全面诊断与财报排雷", data, no_clipboard=no_clipboard, task_kind="diagnose")
     return 0
 
 
@@ -264,7 +314,7 @@ def do_log_review(no_clipboard: bool = False) -> int:
     if not ok:
         print(f"[失败] {data}")
         return 1
-    save_and_notify("log_review", "模拟观察账本复盘与止损/止盈检查", data, no_clipboard=no_clipboard)
+    save_and_notify("log_review", "模拟观察账本复盘与止损/止盈检查", data, no_clipboard=no_clipboard, task_kind="log_review")
     return 0
 
 

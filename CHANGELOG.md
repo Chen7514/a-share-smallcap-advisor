@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [3.6.2] - 2026-12-30
+
+### Added
+- Split `prompt_exporter.py` output instructions into 4 task-specific templates (`market`, `scan`, `diagnose`, `log_review`) matching each command's actual JSON schema and avoiding cross-block repetition.
+- Added `test_prompt_exporter_task_specific_templates` in `tests/test_mcp_and_exporter.py` (13 offline unit tests total).
+
+### Verified
+- Live cross-AI verification with the same 8,618-char `scan --top-n=350` prompt on **DeepSeek** (DeepThink + Web Search), **Kimi** (Thinking + Web Search), and **豆包** (Expert mode): zero truncation, strict red-light 0-lot compliance, negative non-GAAP veto (`002724`), both watchlists covered, and `[3] diagnose <code>` next-step loop.
+
 ## [3.6.1] - 2026-12-30
 
 ### Added

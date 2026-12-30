@@ -99,6 +99,28 @@ class McpAndExporterTests(unittest.TestCase):
         finally:
             pe.load_active_profile = orig_loader
 
+    def test_prompt_exporter_task_specific_templates(self):
+        market_t = pe._build_output_instructions("market")
+        self.assertIn("hot_sectors_stale=true", market_t)
+        self.assertIn("四大指数", market_t)
+
+        scan_t = pe._build_output_instructions("scan")
+        self.assertIn("strict_buy_candidates", scan_t)
+        self.assertIn("near_signal_watchlist", scan_t)
+        self.assertIn("suggested_lots", scan_t)
+        self.assertIn("default_stop_loss", scan_t)
+        self.assertIn("diagnose <6位代码>", scan_t)
+        self.assertNotIn("summary_flags", scan_t)
+
+        diag_t = pe._build_output_instructions("diagnose")
+        self.assertIn("summary_flags", diag_t)
+        self.assertIn("严禁用个股均线代替大盘红黄绿灯", diag_t)
+        self.assertIn("严禁用 10 日窗口数据硬算近 20 日涨幅", diag_t)
+
+        rev_t = pe._build_output_instructions("log_review")
+        self.assertIn("账本总体复盘", rev_t)
+        self.assertIn("硬止损 > 移动止盈", rev_t)
+
 
 if __name__ == "__main__":
     unittest.main()
